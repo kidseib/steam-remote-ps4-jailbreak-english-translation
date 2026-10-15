@@ -1,0 +1,969 @@
+#include "steamlink/ui.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
+namespace steamlink {
+namespace {
+// ---- Design tokens ---------------------------------------------------------
+// One place for the Steam Link look: deep blue gradient background, translucent
+// blue cards, a single accent blue for the primary action and cyan for the
+// selection highlight. Values are authored in the 1280x720 design space.
+namespace theme {
+constexpr std::uint32_t text = 0xffffffff;
+constexpr std::uint32_t text_dim = 0xffb9d5e8;
+constexpr std::uint32_t text_faint = 0xff8fb4cd;
+constexpr std::uint32_t accent = 0xff1aa6f5;
+constexpr std::uint32_t accent_dark = 0xff0f7cc4;
+constexpr std::uint32_t selection = 0xff5fd0ff;
+constexpr std::uint32_t card = 0xff114a78;
+constexpr std::uint32_t card_hi = 0xff17629b;
+constexpr std::uint32_t panel = 0xff0b3054;
+constexpr std::uint32_t panel_line = 0xff2f7fb5;
+constexpr std::uint32_t ok = 0xff63c831;
+constexpr std::uint32_t warn = 0xffddb349;
+constexpr std::uint32_t error = 0xffff7a7a;
+constexpr std::uint32_t off = 0xff6b7c8a;
+constexpr std::uint32_t overlay_panel = 0xff081d30;
+}
+
+// ---- Primitives ------------------------------------------------------------
+void pixel_device(std::uint32_t* p,int x,int y,std::uint32_t color) {
+    if (x>=0 && x<ui_width && y>=0 && y<ui_height) p[y*ui_width+x] = color;
+}
+// Alpha-blended device pixel (same arithmetic as the text renderer).
+void blend_pixel_device(std::uint32_t* p,int x,int y,std::uint32_t color,unsigned alpha) {
+    if (!alpha || x<0 || x>=ui_width || y<0 || y>=ui_height) return;
+    if (alpha>=255) { p[y*ui_width+x]=color; return; }
+    auto& dest=p[y*ui_width+x];
+    const auto channel=[&](unsigned shift) {
+        return ((((color>>shift)&255)*alpha+((dest>>shift)&255)*(255-alpha))/255)<<shift;
+    };
+    dest=0xff000000u|channel(16)|channel(8)|channel(0);
+}
+// Coverage of a one-pixel feathered edge: `inside` is the distance in pixels
+// from the shape boundary, positive inside. The circles, rings and arcs used to
+// be binary tests, which left visibly jagged edges on the console; the band is
+// only ~2 px wide, so the cost stays negligible.
+unsigned edge_coverage(float inside) {
+    const float value=inside+0.5f;
+    return unsigned((value<=0.f?0.f:(value>=1.f?1.f:value))*255.f+0.5f);
+}
+void rectangle(std::uint32_t* p,int x,int y,int w,int h,std::uint32_t color) {
+    const int x0=ui_scale_x(x),y0=ui_scale_y(y),x1=ui_scale_x(x+w),y1=ui_scale_y(y+h);
+    for(int row=std::max(y0,0);row<std::min(y1,ui_height);++row)
+        for(int col=std::max(x0,0);col<std::min(x1,ui_width);++col) p[row*ui_width+col]=color;
+}
+// Alpha-blended rectangle (used by the streaming overlay over live video).
+void blend_rectangle(std::uint32_t* p,int x,int y,int w,int h,std::uint32_t color,unsigned alpha) {
+    if (alpha >= 255) { rectangle(p,x,y,w,h,color); return; }
+    const int x0=ui_scale_x(x),y0=ui_scale_y(y),x1=ui_scale_x(x+w),y1=ui_scale_y(y+h);
+    for(int row=std::max(y0,0);row<std::min(y1,ui_height);++row)
+        for(int col=std::max(x0,0);col<std::min(x1,ui_width);++col) {
+            auto& dest=p[row*ui_width+col];
+            const auto blend=[&](unsigned shift) {
+                return ((((color>>shift)&255)*alpha+((dest>>shift)&255)*(255-alpha))/255)<<shift;
+            };
+            dest=0xff000000|blend(16)|blend(8)|blend(0);
+        }
+}
+// Vertical gradient panel: interpolates two colors per scanline.
+void gradient_rectangle(std::uint32_t* p,int x,int y,int w,int h,
+                        std::uint32_t top,std::uint32_t bottom) {
+    const int x0=ui_scale_x(x),x1=ui_scale_x(x+w);
+    const int y0=ui_scale_y(y),y1=ui_scale_y(y+h);
+    for(int row=std::max(y0,0);row<std::min(y1,ui_height);++row) {
+        const unsigned t=unsigned((row-y0)*255/std::max(y1-y0,1));
+        const auto mix=[&](unsigned shift) {
+            const unsigned a=(top>>shift)&255,b=(bottom>>shift)&255;
+            return ((a*(255-t)+b*t)/255)<<shift;
+        };
+        const auto color=0xff000000u|mix(16)|mix(8)|mix(0);
+        for(int col=std::max(x0,0);col<std::min(x1,ui_width);++col) p[row*ui_width+col]=color;
+    }
+}
+void border_color(std::uint32_t* p,int x,int y,int w,int h,int thickness,std::uint32_t color) {
+    rectangle(p,x,y,w,thickness,color); rectangle(p,x,y+h-thickness,w,thickness,color);
+    rectangle(p,x,y,thickness,h,color); rectangle(p,x+w-thickness,y,thickness,h,color);
+}
+void circle(std::uint32_t* p,int x,int y,int radius,std::uint32_t color) {
+    const int cx=ui_scale_x(x),cy=ui_scale_y(y),r=ui_scale_x(radius);
+    const float rf=float(r);
+    for(int dy=-r-1;dy<=r+1;++dy) for(int dx=-r-1;dx<=r+1;++dx) {
+        const float dist=std::sqrt(float(dx*dx+dy*dy));
+        const unsigned alpha=edge_coverage(rf-dist);
+        if(alpha) blend_pixel_device(p,cx+dx,cy+dy,color,alpha);
+    }
+}
+// Ring segment: the workhorse for wifi arcs, the gear, the spinner and the
+// question mark. Angles are degrees on screen axes (0 = right, growing down).
+// The band is feathered radially and along both ends, so the spinner and the
+// wifi arcs stop looking jagged.
+void arc(std::uint32_t* p,int x,int y,int radius,int thickness,std::uint32_t color,
+         float from_deg,float to_deg) {
+    const int cx=ui_scale_x(x),cy=ui_scale_y(y),r=ui_scale_x(radius),t=std::max(ui_scale_x(thickness),2);
+    const auto normalize=[](float a) { while(a<0) a+=360.f; while(a>=360.f) a-=360.f; return a; };
+    const float a0=normalize(from_deg);
+    const float raw=to_deg-from_deg;
+    float span=normalize(raw);
+    if(span<=0.f && raw!=0.f) span=360.f;   // a full ring (0..360)
+    const float rf=float(r),half=float(t)*0.5f;
+    const float px_per_deg=rf*0.01745329f;
+    for(int dy=-r-t-1;dy<=r+t+1;++dy) for(int dx=-r-t-1;dx<=r+t+1;++dx) {
+        const float dist=std::sqrt(float(dx*dx+dy*dy));
+        const unsigned radial=edge_coverage(std::min(dist-(rf-half),(rf+half)-dist));
+        if(!radial) continue;
+        const float angle=normalize(std::atan2(float(dy),float(dx))*57.29578f);
+        const float along=normalize(angle-a0);
+        const float to_end=std::min(along,span-along);
+        const unsigned angular=px_per_deg>0.f?edge_coverage(to_end*px_per_deg):255u;
+        const unsigned alpha=radial*angular/255u;
+        if(alpha) blend_pixel_device(p,cx+dx,cy+dy,color,alpha);
+    }
+}
+void ring(std::uint32_t* p,int x,int y,int radius,int thickness,std::uint32_t color) {
+    arc(p,x,y,radius,thickness,color,0,360);
+}
+void line(std::uint32_t* p,int x0,int y0,int x1,int y1,int thickness,std::uint32_t color) {
+    const int ax=ui_scale_x(x0),ay=ui_scale_y(y0),bx=ui_scale_x(x1),by=ui_scale_y(y1);
+    const int t=std::max(ui_scale_x(thickness),2);
+    const int minx=std::min(ax,bx)-t-1,maxx=std::max(ax,bx)+t+1;
+    const int miny=std::min(ay,by)-t-1,maxy=std::max(ay,by)+t+1;
+    const float dx=float(bx-ax),dy=float(by-ay);
+    const float length_sq=dx*dx+dy*dy;
+    const float half=float(t)*0.5f;
+    for(int py=miny;py<=maxy;++py) for(int px=minx;px<=maxx;++px) {
+        float t01=length_sq>0?((px-ax)*dx+(py-ay)*dy)/length_sq:0;
+        t01=std::max(0.f,std::min(1.f,t01));
+        const float nx=ax+t01*dx,ny=ay+t01*dy;
+        const float dist=std::sqrt(float((px-nx)*(px-nx)+(py-ny)*(py-ny)));
+        const unsigned alpha=edge_coverage(half-dist);
+        if(alpha) blend_pixel_device(p,px,py,color,alpha);
+    }
+}
+void triangle_right(std::uint32_t* p,int x,int y,int w,int h,std::uint32_t color) {
+    const int x0=ui_scale_x(x),y0=ui_scale_y(y);
+    const int pw=ui_scale_x(w),ph=ui_scale_y(h);
+    for(int row=0;row<ph;++row) {
+        const int half=ph/2;
+        const int span=pw-std::abs(row-half)*pw/std::max(half,1);
+        for(int col=0;col<span;++col) pixel_device(p,x0+col,y0+row,color);
+    }
+}
+// Icon negative space: everything drawn with the panel color reads as a cutout.
+void icon_monitor(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    const int w=s,h=s*3/4;
+    border_color(p,x,y,w,h,3,color);
+    rectangle(p,x+w/2-s/10,y+h,s/5,3,color);
+    rectangle(p,x+w/2-s/4,y+h+3,s/2,3,color);
+    rectangle(p,x+6,y+6,w/4,3,color);
+}
+void icon_gamepad(std::uint32_t* p,int x,int y,int s,std::uint32_t color,std::uint32_t cut) {
+    const int r=s/3,cy=y+s/2;
+    circle(p,x+r,cy,r,color);
+    circle(p,x+s-r,cy,r,color);
+    rectangle(p,x+r,cy-r,s-2*r,2*r,color);
+    rectangle(p,x+r,cy-r/2,s-2*r,r,color);
+    // D-pad and face buttons in the negative space.
+    rectangle(p,x+r-s/8,cy-s/16,s/4,s/8,cut);
+    rectangle(p,x+r-s/16,cy-s/8,s/8,s/4,cut);
+    circle(p,x+s-r-s/6,cy-s/8,s/12,cut);
+    circle(p,x+s-r+s/10,cy+s/10,s/12,cut);
+}
+void icon_wifi(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    const int cx=x+s/2,cy=y+s*3/4;
+    arc(p,cx,cy,s/2,4,color,205,335);
+    arc(p,cx,cy,s/3,4,color,205,335);
+    arc(p,cx,cy,s/6,4,color,205,335);
+    circle(p,cx,cy,3,color);
+}
+void icon_gear(std::uint32_t* p,int x,int y,int s,std::uint32_t color,std::uint32_t cut) {
+    const int cx=x+s/2,cy=y+s/2;
+    for(unsigned i=0;i<8;++i) {
+        const float angle=float(i)*45.f*0.01745329f;
+        const int tx=cx+int(std::cos(angle)*float(s)/2.6f);
+        const int ty=cy+int(std::sin(angle)*float(s)/2.6f);
+        rectangle(p,tx-s/10,ty-s/10,s/5,s/5,color);
+    }
+    circle(p,cx,cy,s/2-s/8,color);
+    circle(p,cx,cy,s/5,cut);
+}
+void icon_speaker(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    const int cy=y+s/2;
+    rectangle(p,x,cy-s/6,s/4,s/3,color);
+    for(int i=0;i<s/4;++i) rectangle(p,x+s/4+i,cy-s/4+i*2,1,s/2-i*4,color);
+    arc(p,x+s/2,cy,s/3,3,color,300,420);
+    arc(p,x+s/2,cy,s/2,3,color,300,420);
+}
+void icon_check(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    line(p,x+s/8,y+s/2,x+s/2,y+s*7/8,4,color);
+    line(p,x+s/2,y+s*7/8,x+s*7/8,y+s/8,4,color);
+}
+void icon_chevron_left(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    line(p,x+s*3/4,y,x+s/4,y+s/2,4,color);
+    line(p,x+s/4,y+s/2,x+s*3/4,y+s,4,color);
+}
+void icon_chevron_right(std::uint32_t* p,int x,int y,int s,std::uint32_t color) {
+    line(p,x+s/4,y,x+s*3/4,y+s/2,4,color);
+    line(p,x+s*3/4,y+s/2,x+s/4,y+s,4,color);
+}
+void status_dot(std::uint32_t* p,int x,int y,std::uint32_t color) {
+    circle(p,x,y,10,color);
+    circle(p,x,y,6,0xff0b3054);
+    circle(p,x,y,4,color);
+}
+
+// ---- Text ------------------------------------------------------------------
+// Bilinear sample of one glyph cell; keeps small captions and big titles
+// smooth without shipping a second atlas.
+unsigned sample_atlas(const std::vector<std::uint8_t>& font,unsigned sx,unsigned sy,float ax,float ay) {
+    const int x0=int(std::floor(ax)),y0=int(std::floor(ay));
+    const float fx=ax-float(x0),fy=ay-float(y0);
+    const auto at=[&](int cx,int cy) -> unsigned {
+        if(cx<0 || cy<0 || cx>=ui_font_cell || cy>=ui_font_cell) return 0;
+        return font[(sy+unsigned(cy))*ui_font_atlas_width+sx+unsigned(cx)];
+    };
+    const float top=float(at(x0,y0))*(1.f-fx)+float(at(x0+1,y0))*fx;
+    const float bottom=float(at(x0,y0+1))*(1.f-fx)+float(at(x0+1,y0+1))*fx;
+    return unsigned(top*(1.f-fy)+bottom*fy+0.5f);
+}
+void text_scaled(std::uint32_t* pixels,const UiAssets& assets,const std::string& value,
+                 int x,int y,std::uint32_t color,float scale,unsigned limit) {
+    unsigned n=0;
+    const int advance=int(17.f*scale+0.5f);
+    for(unsigned char raw : value) {
+        if(n++>=limit) break;
+        const unsigned c=raw>=32 && raw<=126 ? raw : '?';
+        const unsigned index=c-32,sx=(index%16)*ui_font_cell,sy=(index/16)*ui_font_cell;
+        const int ox=ui_scale_x(x),oy=ui_scale_y(y);
+        const auto blend=[&](int px,int py,unsigned alpha) {
+            if(!alpha || px<0 || py<0 || px>=ui_width || py>=ui_height) return;
+            auto& dest=pixels[py*ui_width+px];
+            const auto channel=[&](unsigned shift) {
+                return ((((color>>shift)&255)*alpha+((dest>>shift)&255)*(255-alpha))/255)<<shift;
+            };
+            dest=0xff000000|channel(16)|channel(8)|channel(0);
+        };
+        if(scale==1.f) {
+            for(int row=0;row<ui_font_cell;++row) for(int col=0;col<ui_font_cell;++col)
+                blend(ox+col,oy+row,assets.font[(sy+unsigned(row))*ui_font_atlas_width+sx+unsigned(col)]);
+        } else {
+            const int span=int(ui_font_cell*scale+0.5f);
+            for(int row=0;row<span;++row) for(int col=0;col<span;++col) {
+                const float ax=(float(col)+0.5f)/scale-0.5f;
+                const float ay=(float(row)+0.5f)/scale-0.5f;
+                blend(ox+col,oy+row,sample_atlas(assets.font,sx,sy,ax,ay));
+            }
+        }
+        x+=advance;
+    }
+}
+// Draw one glyph scaled up with nearest-neighbor blocks (used for the PIN).
+// The atlas cell is ui_font_cell device pixels, so `scale` device pixels per
+// atlas pixel give a glyph `scale` times the atlas size; the PIN callers scale
+// the design box by the same factor.
+void glyph_scaled(std::uint32_t* pixels,const UiAssets& assets,char raw,int x,int y,int scale,std::uint32_t color) {
+    const unsigned c=raw>=32 && raw<=126 ? static_cast<unsigned char>(raw) : unsigned('?');
+    const unsigned index=c-32, sx=(index%16)*ui_font_cell, sy=(index/16)*ui_font_cell;
+    const int ox=ui_scale_x(x),oy=ui_scale_y(y);
+    for(int row=0;row<ui_font_cell;++row) for(int col=0;col<ui_font_cell;++col) {
+        if(!assets.font[(sy+unsigned(row))*ui_font_atlas_width+sx+unsigned(col)]) continue;
+        for(int dy=0;dy<scale;++dy) for(int dx=0;dx<scale;++dx)
+            pixel_device(pixels,ox+col*scale+dx,oy+row*scale+dy,color);
+    }
+}
+constexpr float scale_caption = 0.55f;
+constexpr float scale_body = 1.0f;
+constexpr float scale_title = 1.7f;
+int width_body(const std::string& value) { return int(value.size())*17; }
+int width_caption(const std::string& value) { return int(value.size())*9; }
+void text_body(std::uint32_t* p,const UiAssets& a,const std::string& v,int x,int y,std::uint32_t color,unsigned limit=64) {
+    text_scaled(p,a,v,x,y,color,scale_body,limit);
+}
+void text_caption(std::uint32_t* p,const UiAssets& a,const std::string& v,int x,int y,std::uint32_t color,unsigned limit=110) {
+    text_scaled(p,a,v,x,y,color,scale_caption,limit);
+}
+void text_title(std::uint32_t* p,const UiAssets& a,const std::string& v,int x,int y,std::uint32_t color,unsigned limit=40) {
+    text_scaled(p,a,v,x,y,color,scale_title,limit);
+}
+void text_center_body(std::uint32_t* p,const UiAssets& a,const std::string& v,int center_x,int y,std::uint32_t color) {
+    text_body(p,a,v,center_x-width_body(v)/2,y,color);
+}
+void text_center_caption(std::uint32_t* p,const UiAssets& a,const std::string& v,int center_x,int y,std::uint32_t color) {
+    text_caption(p,a,v,center_x-width_caption(v)/2,y,color);
+}
+std::vector<std::string> wrap(const std::string& value,std::size_t max_chars) {
+    std::vector<std::string> lines;
+    std::string current;
+    for(const auto& word : [&value]{ std::vector<std::string> words; std::string w; for(char c:value){ if(c==' '){ if(!w.empty()) words.push_back(w); w.clear(); } else w.push_back(c);} if(!w.empty()) words.push_back(w); return words; }()) {
+        if(!current.empty() && current.size()+1+word.size()>max_chars) { lines.push_back(current); current.clear(); }
+        if(!current.empty()) current+=' ';
+        current+=word;
+    }
+    if(!current.empty()) lines.push_back(current);
+    return lines;
+}
+
+// ---- Shared chrome ---------------------------------------------------------
+// One settings-style row: label on the left, live value on the right.
+struct RowInfo {
+    const char* label;
+    std::string value;
+    std::uint32_t color;
+};
+void card(std::uint32_t* p,int x,int y,int w,int h,bool selected,bool active=false) {
+    gradient_rectangle(p,x,y,w,h,selected?theme::card_hi:theme::card,selected?0xff0f4571:0xff0d3c66);
+    border_color(p,x,y,w,h,3,selected?theme::selection:theme::panel_line);
+    if(active) border_color(p,x+6,y+6,w-12,h-12,2,theme::ok);
+}
+void row_panel(std::uint32_t* p,int x,int y,int w,int h,bool selected) {
+    gradient_rectangle(p,x,y,w,h,selected?0xff17629b:theme::panel,selected?0xff114d7d:0xff0a2c4d);
+    border_color(p,x,y,w,h,3,selected?theme::selection:theme::panel_line);
+}
+void back_hint(std::uint32_t* p) {
+    circle(p,64,68,26,0xff0d3c66);
+    border_color(p,64-26,68-26,52,52,3,theme::panel_line);
+    icon_chevron_left(p,64-12,68-13,26,theme::text);
+}
+void page_header(std::uint32_t* p,const UiAssets& a,const std::string& title,const std::string& subtitle) {
+    back_hint(p);
+    text_title(p,a,title,116,40,theme::text);
+    if(!subtitle.empty()) text_caption(p,a,subtitle,118,124,theme::text_dim);
+}
+void footer_hint(std::uint32_t* p,const UiAssets& a,const std::string& text) {
+    text_caption(p,a,text,64,676,theme::text_faint);
+}
+void notice_strip(std::uint32_t* p,const UiAssets& a,const std::string& text,std::uint32_t color) {
+    row_panel(p,64,500,1152,58,false);
+    text_caption(p,a,text,88,522,color);
+}
+void pin_tile(std::uint32_t* p,const UiAssets& a,int x,int y,int box,char digit) {
+    const int scale=2;
+    const int glyph=ui_font_cell*scale*ui_design_width/ui_width;
+    rectangle(p,x,y,box,box,0xff0d3a63);
+    border_color(p,x,y,box,box,3,theme::selection);
+    if(digit) glyph_scaled(p,a,digit,x+(box-glyph)/2,y+(box-glyph)/2,scale,theme::text);
+}
+std::string pair_status_text(const UiState& s) {
+    switch (s.pair_status) {
+    case PairStatus::idle: return "Preparando pareamento...";
+    case PairStatus::waiting: return "Aguardando codigo...";
+    case PairStatus::in_progress: return "O PC esta pedindo confirmacao. Digite o PIN no Steam.";
+    case PairStatus::success: return "Pareado com sucesso!";
+    case PairStatus::failed: return "Falhou: " + s.pair_detail;
+    case PairStatus::timeout: return "Tempo esgotado. Verifique o PIN e tente novamente.";
+    }
+    return {};
+}
+std::uint32_t pair_status_color(const UiState& s) {
+    switch (s.pair_status) {
+    case PairStatus::success: return theme::ok;
+    case PairStatus::failed: return theme::error;
+    case PairStatus::timeout: return theme::warn;
+    default: return theme::text_dim;
+    }
+}
+std::string net_test_value(const UiState& s) {
+    switch (s.net_test) {
+    case NetTestState::running: return "Testando...";
+    case NetTestState::good: return "Boa conexao (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::limited: return "Conexao limitada (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::bad: return "Conexao ruim (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::idle: break;
+    }
+    return s.host_found ? "Mede o tempo de resposta do PC" : "Nenhum PC selecionado";
+}
+std::uint32_t net_test_color(const UiState& s) {
+    switch (s.net_test) {
+    case NetTestState::good: return theme::ok;
+    case NetTestState::limited: return theme::warn;
+    case NetTestState::bad: return theme::error;
+    default: return theme::text_dim;
+    }
+}
+void draw_spinner(std::uint32_t* p,const UiState& s,int x,int y,int radius) {
+    ring(p,x,y,radius,4,0xff0d3c66);
+    arc(p,x,y,radius,6,theme::selection,float(s.tick*40%360),float(s.tick*40%360)+110.f);
+}
+} // namespace
+
+// ---- Input -----------------------------------------------------------------
+UiAction ui_input(UiState& s,std::uint32_t pressed) {
+    constexpr std::uint32_t options=0x0008,up=0x0010,right=0x0020,down=0x0040,left=0x0080,
+        triangle=0x1000,circle_button=0x2000,cross=0x4000,square=0x8000,touchpad=0x100000;
+    // Live session: the pad belongs to the game. Touchpad opens the local
+    // overlay, which then owns the directional pad and Cross until closed.
+    if(s.page==UiPage::streaming) {
+        if(pressed&touchpad) {
+            s.stream_overlay=!s.stream_overlay;
+            s.overlay_focus=0;
+            return UiAction::none;
+        }
+        if(!s.stream_overlay) return UiAction::none;
+        if(pressed&circle_button) { s.stream_overlay=false; return UiAction::none; }
+        if(pressed&(up|left)) s.overlay_focus=(s.overlay_focus+2)%3;
+        if(pressed&(down|right)) s.overlay_focus=(s.overlay_focus+1)%3;
+        if(pressed&cross) {
+            if(s.overlay_focus==0) return UiAction::guide_pulse;
+            if(s.overlay_focus==1) { s.stream_overlay=false; return UiAction::stream_end; }
+            s.stream_overlay=false;
+        }
+        return UiAction::none;
+    }
+    // Circle is always "back"; on the pairing and connecting pages it also
+    // cancels the operation in flight.
+    if(pressed&circle_button) {
+        switch(s.page) {
+        case UiPage::pairing: s.page=UiPage::home; s.focus=0; return UiAction::pair_cancel;
+        case UiPage::connecting: s.page=UiPage::home; s.focus=0; return UiAction::play_cancel;
+        case UiPage::home: return UiAction::none;
+        default: s.page=UiPage::home; s.focus=0; return UiAction::none;
+        }
+    }
+    if(pressed&triangle) { s.page=UiPage::home; s.focus=0; return UiAction::rescan; }
+    if(pressed&options) { s.page=UiPage::settings; s.focus=0; return UiAction::none; }
+    if(s.page==UiPage::home && (pressed&square) && s.host_count>1) return UiAction::host_next;
+    if(s.page==UiPage::home) {
+        if(pressed&(right|down)) s.focus=(s.focus+1)%3;
+        if(pressed&(left|up)) s.focus=(s.focus+2)%3;
+        if(pressed&cross) {
+            if(s.focus==1) { s.page=UiPage::settings; s.focus=0; return UiAction::none; }
+            if(s.focus==2) { s.page=UiPage::help; return UiAction::none; }
+            if(s.host_found && s.streaming_advertised) {
+                if(s.paired) { s.page=UiPage::connecting; return UiAction::play; }
+                s.page=UiPage::pairing;
+                return UiAction::pair;
+            }
+            s.page=UiPage::computers;
+            s.focus=0;
+            return s.searching ? UiAction::none : UiAction::rescan;
+        }
+        return UiAction::none;
+    }
+    if(s.page==UiPage::computers) {
+        // While the discovery animation owns the page there are no selectable
+        // items (the list and the actions only appear after the search).
+        if(s.searching) return UiAction::none;
+        const unsigned cards=s.host_count;
+        const unsigned actions=cards?2u:1u;
+        const unsigned total=cards+actions;
+        if(pressed&down) s.focus=(s.focus+1)%total;
+        if(pressed&up) s.focus=(s.focus+total-1)%total;
+        if((pressed&right) && cards && s.focus<cards) s.focus=cards;
+        if((pressed&left) && cards && s.focus>=cards) s.focus=0;
+        if(pressed&cross) {
+            if(s.focus<cards) { s.selected_host=s.focus; s.page=UiPage::home; s.focus=0; return UiAction::host_select; }
+            if(cards && s.focus==cards) return UiAction::net_test;
+            return UiAction::rescan;
+        }
+        return UiAction::none;
+    }
+    if(s.page==UiPage::pairing) {
+        if(pressed&cross) return UiAction::pair_resend;
+        return UiAction::none;
+    }
+    if(s.page==UiPage::settings) {
+        if(pressed&(down|right)) s.focus=(s.focus+1)%6;
+        if(pressed&(up|left)) s.focus=(s.focus+5)%6;
+        if(pressed&cross) {
+            switch(s.focus) {
+            case 0:
+                s.page=UiPage::computers; s.focus=0;
+                return (s.searching || s.host_found) ? UiAction::none : UiAction::rescan;
+            case 1: s.page=UiPage::presets; s.focus=1; return UiAction::none;
+            case 2: return UiAction::audio_toggle;
+            case 3: return UiAction::net_test;
+            case 4: s.page=UiPage::advanced; s.focus=0; return UiAction::none;
+            default: s.page=UiPage::help; return UiAction::none;
+            }
+        }
+        return UiAction::none;
+    }
+    if(s.page==UiPage::presets) {
+        if(pressed&down) s.focus=(s.focus+1)%5;
+        if(pressed&up) s.focus=(s.focus+4)%5;
+        if((pressed&right) && s.focus<3) s.focus=(s.focus+1)%3;
+        if((pressed&left) && s.focus<3) s.focus=(s.focus+2)%3;
+        if(pressed&cross) {
+            if(s.focus==1) {
+                s.message_title="1080p aprimorado";
+                s.message_body="Este preset ja esta ativo: 1920x1080 a 60 fps com 30 Mbit/s e audio PCM 48 kHz.";
+                s.page=UiPage::message;
+                return UiAction::none;
+            }
+            if(s.focus==0) {
+                s.message_title="Preset Padrao indisponivel";
+                s.message_body="Este cliente transmite em 1080p60 nativo. Perfis reduzidos nao estao disponiveis.";
+                s.page=UiPage::message;
+                return UiAction::none;
+            }
+            if(s.focus==2) {
+                s.message_title="4K aprimorado nao suportado";
+                s.message_body="O PS4 e o decoder atual suportam ate 1920x1080 a 60 fps.";
+                s.page=UiPage::message;
+                return UiAction::none;
+            }
+            if(s.focus==3) { s.page=UiPage::advanced; s.focus=0; return UiAction::none; }
+            return UiAction::net_test;
+        }
+        return UiAction::none;
+    }
+    if(s.page==UiPage::advanced) {
+        constexpr unsigned total=12;
+        if(pressed&down) s.focus=(s.focus+1)%total;
+        if(pressed&up) s.focus=(s.focus+total-1)%total;
+        return UiAction::none;
+    }
+    if((s.page==UiPage::message || s.page==UiPage::help) && (pressed&cross)) {
+        s.page=UiPage::home;
+        s.focus=0;
+    }
+    return UiAction::none;
+}
+
+bool ui_assets_valid(const UiAssets& assets) {
+    return assets.background.size()==std::size_t(ui_width)*ui_height*4 &&
+        assets.font.size()==std::size_t(ui_font_atlas_width)*ui_font_atlas_height;
+}
+namespace {
+bool host_lists_equal(const std::vector<UiHostEntry>& a,const std::vector<UiHostEntry>& b) {
+    if(a.size()!=b.size()) return false;
+    for(std::size_t i=0;i<a.size();++i)
+        if(a[i].hostname!=b[i].hostname || a[i].address!=b[i].address ||
+           a[i].streaming!=b[i].streaming || a[i].paired!=b[i].paired)
+            return false;
+    return true;
+}
+} // namespace
+
+// Page-aware comparison: only the fields the current page actually draws are
+// compared. The discovery query counter and the animation tick change every
+// second, and comparing them on pages that never show them (the home screen)
+// made the console re-render and re-flip the whole 1080p frame once per second
+// -- the physical 0.39 run showed ui_flips growing while the home screen was
+// idle. A page that does show a field must still compare it, so each branch
+// mirrors its render_* function exactly.
+bool ui_state_equal(const UiState& a,const UiState& b) {
+    if(a.page!=b.page || a.focus!=b.focus) return false;
+    switch(a.page) {
+    case UiPage::home:
+        // Hero card, three status rows and the notice strip.
+        return a.searching==b.searching && a.host_found==b.host_found &&
+            a.hostname==b.hostname && a.paired==b.paired &&
+            a.controller_connected==b.controller_connected &&
+            a.net_test==b.net_test && a.net_test_ms==b.net_test_ms &&
+            a.notice==b.notice && a.notice_bad==b.notice_bad;
+    case UiPage::computers:
+        // Discovery animation (tick + query counter), the full host list and
+        // the two side actions with the round-trip result.
+        return a.searching==b.searching && a.tick==b.tick && a.queries==b.queries &&
+            a.host_count==b.host_count && a.selected_host==b.selected_host &&
+            a.hostname==b.hostname && a.address==b.address &&
+            a.streaming_advertised==b.streaming_advertised && a.paired==b.paired &&
+            a.net_test==b.net_test && a.net_test_ms==b.net_test_ms &&
+            host_lists_equal(a.hosts,b.hosts);
+    case UiPage::pairing:
+        // PIN tiles, status line and the spinner while the PC answers.
+        return a.tick==b.tick && a.hostname==b.hostname && a.pin==b.pin &&
+            a.pair_status==b.pair_status && a.pair_detail==b.pair_detail;
+    case UiPage::settings:
+        return a.host_found==b.host_found && a.hostname==b.hostname &&
+            a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
+            a.net_test==b.net_test && a.net_test_ms==b.net_test_ms &&
+            a.stream_fps==b.stream_fps && a.input_latency_ms==b.input_latency_ms;
+    case UiPage::presets:
+        return a.net_test==b.net_test && a.net_test_ms==b.net_test_ms;
+    case UiPage::advanced:
+        return a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
+            a.audio_fifo_ms==b.audio_fifo_ms && a.input_latency_ms==b.input_latency_ms &&
+            a.audio_packets==b.audio_packets && a.audio_underflows==b.audio_underflows;
+    case UiPage::help:
+        return a.hostname==b.hostname && a.address==b.address;
+    case UiPage::connecting:
+        // Spinner, stage text and the four negotiation steps.
+        return a.tick==b.tick && a.hostname==b.hostname &&
+            a.session_ready==b.session_ready && a.video_started==b.video_started &&
+            a.stream_pending==b.stream_pending && a.stream_detail==b.stream_detail &&
+            a.stream_fps==b.stream_fps && a.audio_active==b.audio_active;
+    case UiPage::streaming:
+        // Only the local overlay ever re-renders the session state.
+        return a.stream_overlay==b.stream_overlay && a.overlay_focus==b.overlay_focus &&
+            a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
+            a.audio_fifo_ms==b.audio_fifo_ms && a.input_latency_ms==b.input_latency_ms &&
+            a.stream_fps==b.stream_fps && a.video_queue==b.video_queue &&
+            a.session_ready==b.session_ready && a.video_started==b.video_started &&
+            a.stream_pending==b.stream_pending && a.stream_detail==b.stream_detail;
+    case UiPage::message:
+        return a.message_title==b.message_title && a.message_body==b.message_body;
+    }
+    return true;
+}
+
+std::string ui_stage_text(const UiState& s) {
+    if(s.video_started && s.stream_fps>0) return "Recebendo o video do PC";
+    if(s.video_started) return "Video negociado; aguardando o primeiro quadro";
+    if(s.session_ready) return "Negociando video e audio";
+    if(s.stream_pending) return "Autorizando a sessao com o PC";
+    return s.stream_detail.empty() ? "Preparando a conexao" : s.stream_detail;
+}
+
+// ---- Pages -----------------------------------------------------------------
+namespace {
+void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    text_title(p,a,"Steam Link",64,38,theme::text);
+    text_caption(p,a,"Transmita jogos do seu computador com o Steam",66,124,theme::text_dim);
+    // Hero action: the single most important element of the screen.
+    const int hero_x=64,hero_y=170,hero_w=330,hero_h=286;
+    gradient_rectangle(p,hero_x,hero_y,hero_w,hero_h,theme::accent,theme::accent_dark);
+    border_color(p,hero_x,hero_y,hero_w,hero_h,3,s.focus==0?theme::selection:0xff8fd8ff);
+    circle(p,hero_x+hero_w/2,hero_y+92,40,0xffffffff);
+    triangle_right(p,hero_x+hero_w/2-14,hero_y+92-22,30,44,theme::accent);
+    text_center_body(p,a,"Comecar a jogar",hero_x+hero_w/2,hero_y+180,0xffffffff);
+    text_center_caption(p,a,s.paired?"PC pareado":"Primeiro acesso",hero_x+hero_w/2,hero_y+222,0xffe6f4ff);
+    // Status rows.
+    const int rx=460,rw=756,rh=96;
+    struct RowInfo { const char* label; std::string value; std::uint32_t color; };
+    const RowInfo rows[3]={
+        {"Computador",
+            s.host_found?s.hostname:(s.searching?"Procurando...":"Nenhum PC encontrado"),
+            s.host_found?theme::ok:(s.searching?theme::warn:theme::off)},
+        {"Controle",
+            s.controller_connected?"DualShock 4 pronto":"Conecte um controle",
+            s.controller_connected?theme::ok:theme::off},
+        {"Conexao",
+            s.host_found?(s.net_test==NetTestState::good?"Boa conexao ("+std::to_string(s.net_test_ms)+" ms)":
+                "PC respondeu na LAN"):(s.searching?"Procurando computadores":"Sem conexao"),
+            s.host_found?theme::ok:(s.searching?theme::warn:theme::off)},
+    };
+    for(unsigned i=0;i<3;++i) {
+        const int y=170+int(i)*(rh+12);
+        row_panel(p,rx,y,rw,rh,false);
+        if(i==0) icon_monitor(p,rx+28,y+28,44,theme::text);
+        else if(i==1) icon_gamepad(p,rx+24,y+30,52,theme::text,theme::panel);
+        else icon_wifi(p,rx+28,y+26,48,theme::text);
+        text_body(p,a,rows[i].label,rx+110,y+16,theme::text);
+        text_caption(p,a,rows[i].value,rx+112,y+56,theme::text_dim);
+        status_dot(p,rx+rw-44,y+rh/2,rows[i].color);
+    }
+    if(!s.notice.empty())
+        notice_strip(p,a,s.notice,s.notice_bad?theme::error:theme::ok);
+    else if(s.paired)
+        text_caption(p,a,"Pareado com "+s.hostname+". X inicia a transmissao.",64,566,theme::text_faint);
+    else if(s.host_found)
+        text_caption(p,a,"X inicia o pareamento com "+s.hostname+".",64,566,theme::text_faint);
+    // Settings and help buttons.
+    for(unsigned i=0;i<2;++i) {
+        const int cx=i==0?1128:1216,cy=74;
+        const bool selected=s.focus==(i==0?1u:2u);
+        circle(p,cx,cy,32,0xff0d3c66);
+        border_color(p,cx-32,cy-32,64,64,3,selected?theme::selection:theme::panel_line);
+        if(i==0) icon_gear(p,cx-17,cy-17,34,theme::text,0xff0d3c66);
+        else {
+            ring(p,cx,cy,17,3,theme::text);
+            text_center_body(p,a,"?",cx-7,cy-14,theme::text);
+        }
+    }
+    footer_hint(p,a,"X: selecionar  |  Direcional: navegar  |  Quadrado: trocar de PC  |  Triangulo: buscar  |  Options: configuracoes");
+}
+
+void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Computadores","Selecione um computador com Steam");
+    if(s.searching) {
+        const int cx=640;
+        icon_monitor(p,cx-40,236,80,theme::text);
+        icon_monitor(p,cx-40,470,80,theme::text_dim);
+        for(unsigned i=0;i<6;++i) {
+            const bool lit=(i+s.tick)%3==0;
+            circle(p,cx,330+int(i)*20,6,lit?theme::selection:0xff2c5f88);
+        }
+        text_center_body(p,a,"Buscando computadores rodando o Steam...",cx,566,theme::text);
+        text_center_caption(p,a,"Busca de rede: "+std::to_string(s.queries)+"/10",cx,606,theme::text_faint);
+        footer_hint(p,a,"Triangulo: buscar novamente  |  Circulo: voltar");
+        return;
+    }
+    if(s.host_count) {
+        for(unsigned i=0;i<s.host_count;++i) {
+            const int y=166+int(i)*132;
+            const bool selected=s.focus==i;
+            const bool has_entry=i<s.hosts.size();
+            const std::string name=has_entry?s.hosts[i].hostname:
+                (i==s.selected_host?s.hostname:"PC "+std::to_string(i+1));
+            const std::string address=has_entry?s.hosts[i].address:
+                (i==s.selected_host?s.address:std::string());
+            const bool advertised=has_entry?s.hosts[i].streaming:s.streaming_advertised;
+            const bool paired_row=has_entry?s.hosts[i].paired:
+                (i==s.selected_host && s.paired);
+            card(p,64,y,560,124,selected);
+            icon_monitor(p,100,y+36,44,theme::text);
+            text_body(p,a,name,176,y+20,theme::text,28);
+            text_caption(p,a,address,178,y+64,theme::text_dim);
+            text_caption(p,a,paired_row?"Pareado com este console":
+                (advertised?"Remote Play habilitado":"Remote Play desabilitado"),
+                178,y+90,paired_row?theme::ok:theme::text_faint);
+            status_dot(p,600,y+62,paired_row?theme::ok:(advertised?theme::warn:theme::off));
+        }
+        // Side actions mirror the reference layout.
+        const int ax=680,aw=536;
+        for(unsigned i=0;i<2;++i) {
+            const int y=166+int(i)*84;
+            const bool selected=s.focus==s.host_count+i;
+            row_panel(p,ax,y,aw,76,selected);
+            text_body(p,a,i==0?"Teste de rede":"Buscar novamente",ax+24,y+10,theme::text);
+            text_caption(p,a,i==0?net_test_value(s):"Reinicia a descoberta na LAN",ax+26,y+44,
+                i==0?net_test_color(s):theme::text_faint);
+            icon_chevron_right(p,ax+aw-40,y+26,24,theme::text_dim);
+        }
+        if(s.net_test==NetTestState::running) draw_spinner(p,s,1200,134,16);
+        footer_hint(p,a,"X: selecionar  |  Direcional: navegar  |  Circulo: voltar");
+        return;
+    }
+    text_center_body(p,a,"Nenhum computador encontrado",640,300,theme::text);
+    text_center_caption(p,a,"Verifique se o Steam esta aberto no PC e o Remote Play ativado.",640,344,theme::text_dim);
+    const bool selected=s.focus==0;
+    row_panel(p,64,430,1152,64,selected);
+    text_body(p,a,"Buscar novamente",88,442,theme::text);
+    text_caption(p,a,"Repete a busca na rede local",90,472,theme::text_faint);
+    icon_chevron_right(p,1176,450,24,theme::text_dim);
+    footer_hint(p,a,"X: buscar  |  Circulo: voltar");
+}
+
+void render_pairing(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Pareamento",s.hostname.empty()?"Parear com o computador":"Parear com "+s.hostname);
+    const int box=150,gap=28;
+    const int total=4*box+3*gap;
+    const int first_x=(ui_design_width-total)/2;
+    const int box_y=206;
+    for(unsigned i=0;i<4;++i)
+        pin_tile(p,a,first_x+int(i)*(box+gap),box_y,box,s.pin.size()>i?s.pin[i]:'\0');
+    text_center_caption(p,a,"1. Acesse o Steam e clique em Parear Steam Link",640,404,theme::text_dim);
+    text_center_caption(p,a,"2. Clique em Parear Steam Link",640,432,theme::text_dim);
+    text_center_caption(p,a,"3. Informe o codigo acima para continuar",640,460,theme::text_dim);
+    text_center_body(p,a,pair_status_text(s),640,510,pair_status_color(s));
+    if(s.pair_status==PairStatus::in_progress) draw_spinner(p,s,640,568,22);
+    footer_hint(p,a,"X: reenviar pedido  |  Circulo: cancelar");
+}
+
+void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Configuracoes","Ajustes do Steam Link PS4");
+    struct CardInfo { const char* label; std::string value; int icon; };
+    const CardInfo cards[3]={
+        {"Computador",s.host_found?s.hostname:"Nenhum PC",0},
+        {"Transmissao","1080p aprimorado",1},
+        {"Audio",s.audio_enabled?(s.audio_active?"PCM 48 kHz ativo":"PCM 48 kHz"):"Desligado",2},
+    };
+    for(unsigned i=0;i<3;++i) {
+        const int x=64+int(i)*320,y=166;
+        const bool selected=s.focus==i;
+        card(p,x,y,300,200,selected);
+        switch(cards[i].icon) {
+        case 0: icon_monitor(p,x+122,y+34,56,theme::text); break;
+        case 1: triangle_right(p,x+132,y+40,32,48,theme::text); break;
+        default: icon_speaker(p,x+124,y+42,52,theme::text); break;
+        }
+        text_center_body(p,a,cards[i].label,x+150,y+120,theme::text);
+        text_center_caption(p,a,cards[i].value,x+150,y+162,theme::text_dim);
+    }
+    struct RowInfo { const char* label; std::string value; std::uint32_t color; };
+    const RowInfo rows[3]={
+        {"Teste de rede",net_test_value(s),net_test_color(s)},
+        {"Informacoes de desempenho",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":"1080p60  |  H.264  |  30 Mbit/s",theme::text_dim},
+        {"Ajuda","Conexao, controle e audio",theme::text_dim},
+    };
+    for(unsigned i=0;i<3;++i) {
+        const int y=396+int(i)*70;
+        const bool selected=s.focus==3+i;
+        row_panel(p,64,y,1152,60,selected);
+        text_body(p,a,rows[i].label,88,y+12,theme::text);
+        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+20,rows[i].color);
+        icon_chevron_right(p,1176,y+18,24,theme::text_dim);
+    }
+    footer_hint(p,a,"X: abrir  |  Circulo: voltar");
+}
+
+void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Configuracoes de transmissao","Preset de qualidade do streaming");
+    struct PresetInfo { const char* label; const char* line1; const char* line2; bool active; bool available; };
+    const PresetInfo presets[3]={
+        {"Padrao","Indisponivel","Perfil fixo 1080p60",false,false},
+        {"1080p aprimorado","1920x1080  |  60 fps","30 Mbit/s  |  H.264",true,true},
+        {"4K aprimorado","Nao suportado","PS4: maximo 1080p",false,false},
+    };
+    for(unsigned i=0;i<3;++i) {
+        const int x=64+int(i)*320,y=166;
+        const bool selected=s.focus==i;
+        card(p,x,y,300,240,selected,presets[i].active);
+        icon_monitor(p,x+118,y+34,64,presets[i].available?theme::text:theme::off);
+        text_center_body(p,a,presets[i].label,x+150,y+140,presets[i].available?theme::text:theme::text_dim);
+        text_center_caption(p,a,presets[i].line1,x+150,y+182,presets[i].available?theme::ok:theme::text_faint);
+        text_center_caption(p,a,presets[i].line2,x+150,y+206,theme::text_faint);
+        if(presets[i].active) icon_check(p,x+252,y+18,28,theme::ok);
+    }
+    const RowInfo rows[2]={
+        {"Personalizar","Resolucao, codec, audio e entrada",theme::text_dim},
+        {"Teste de rede",net_test_value(s),net_test_color(s)},
+    };
+    for(unsigned i=0;i<2;++i) {
+        const int y=444+int(i)*70;
+        const bool selected=s.focus==3+i;
+        row_panel(p,64,y,1152,60,selected);
+        text_body(p,a,rows[i].label,88,y+12,theme::text);
+        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+20,rows[i].color);
+        icon_chevron_right(p,1176,y+18,24,theme::text_dim);
+    }
+    footer_hint(p,a,"X: abrir  |  Circulo: voltar");
+}
+
+void render_advanced(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Configuracoes avancadas","Valores reais da sessao");
+    const std::string rows[12][2]={
+        {"Resolucao","1920x1080"},
+        {"Taxa de quadros","60 fps"},
+        {"Bitrate","30 Mbit/s"},
+        {"Codec de video","H.264 (hardware)"},
+        {"Decodificacao por hardware","Sim (sceVideodec2)"},
+        {"Audio",s.audio_enabled?(s.audio_active?"PCM 48 kHz estereo ativo":"PCM 48 kHz estereo"):"Desligado"},
+        {"Audio sem compressao",s.audio_enabled?"Sim":"-"},
+        {"Entrada","Remote HID (DualShock 4)"},
+        {"Conexao","UDP direta na LAN"},
+        {"Buffer de audio",s.audio_active?std::to_string(s.audio_fifo_ms)+" ms":"aguardando a sessao"},
+        {"Latencia de entrada",s.input_latency_ms?std::to_string(s.input_latency_ms)+" ms":"sem sessao ativa"},
+        {"Pacotes de audio",s.audio_packets?std::to_string(s.audio_packets)+" pacotes ("+
+            std::to_string(s.audio_underflows)+" falhas)":"sem sessao ativa"},
+    };
+    constexpr unsigned total=12,visible=10;
+    const unsigned first=s.focus>=visible?s.focus-visible+1:0;
+    for(unsigned i=first;i<total && i<first+visible;++i) {
+        const int y=160+int(i-first)*50;
+        const bool selected=s.focus==i;
+        row_panel(p,64,y,1152,46,selected);
+        text_body(p,a,rows[i][0],88,y+7,theme::text,48);
+        text_caption(p,a,rows[i][1],1216-width_caption(rows[i][1])-28,y+15,theme::text_dim);
+    }
+    footer_hint(p,a,"Direcional: navegar  |  Circulo: voltar");
+}
+
+void render_help(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Ajuda","Como conectar e jogar");
+    const std::string lines[9]={
+        "PC e PS4 precisam estar na mesma rede local.",
+        "No PC: Steam > Configuracoes > Remote Play > Ativar Remote Play.",
+        "Video: H.264 1080p a 60 fps com decodificacao por hardware.",
+        "Audio: PCM 48 kHz estereo na saida principal do console.",
+        "Controle: DualShock 4 enviado ao PC pelo Remote HID.",
+        "Toque no touchpad durante o jogo para abrir o menu local.",
+        "Options + Touchpad por 1 segundo encerra a transmissao.",
+        "PS abre a interface do Steam no PC (trocar de jogo).",
+        s.hostname.empty()?"Nenhum computador pareado ainda.":
+            "Computador pareado: "+s.hostname+" ("+s.address+")",
+    };
+    for(unsigned i=0;i<9;++i)
+        text_caption(p,a,lines[i],88,168+int(i)*42,theme::text_dim);
+    footer_hint(p,a,"Circulo: voltar");
+}
+
+void render_connecting(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,"Conectando ao computador...",s.hostname);
+    draw_spinner(p,s,640,258,38);
+    text_center_body(p,a,ui_stage_text(s),640,344,theme::text);
+    struct Step { const char* label; bool done; };
+    const Step steps[4]={
+        {"Autorizacao aceita",s.session_ready},
+        {"Midia negociada",s.video_started},
+        {"Video recebido",s.stream_fps>0},
+        {"Audio ativo",s.audio_active},
+    };
+    for(unsigned i=0;i<4;++i) {
+        const int y=418+int(i)*44;
+        if(steps[i].done) icon_check(p,520,y,26,theme::ok);
+        else ring(p,533,y+13,9,3,theme::off);
+        text_body(p,a,steps[i].label,576,y-2,steps[i].done?theme::text:theme::text_dim);
+    }
+    footer_hint(p,a,"Circulo: cancelar");
+}
+
+void render_message(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    page_header(p,a,s.message_title.empty()?"Aviso":s.message_title,"");
+    row_panel(p,64,206,1152,300,false);
+    const auto lines=wrap(s.message_body.empty()?"Sem detalhes.":s.message_body,96);
+    for(unsigned i=0;i<lines.size() && i<6;++i)
+        text_caption(p,a,lines[i],96,244+int(i)*34,theme::text_dim);
+    footer_hint(p,a,"Circulo: voltar");
+}
+
+void render_streaming_page(std::uint32_t* p,const UiAssets& a,const UiState& s) {
+    rectangle(p,0,0,ui_design_width,ui_design_height,0xff061b2e);
+    text_center_body(p,a,"Transmissao em andamento",640,320,theme::text);
+    text_center_caption(p,a,ui_stage_text(s),640,372,theme::text_dim);
+    footer_hint(p,a,"Touchpad: menu local  |  Options + Touchpad: encerrar");
+}
+} // namespace
+
+bool ui_render(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const UiState& s) {
+    if(!pixels || count<std::size_t(ui_width)*ui_height || !ui_assets_valid(a)) return false;
+    std::memcpy(pixels,a.background.data(),a.background.size());
+    switch(s.page) {
+    case UiPage::home: render_home(pixels,a,s); break;
+    case UiPage::computers: render_computers(pixels,a,s); break;
+    case UiPage::pairing: render_pairing(pixels,a,s); break;
+    case UiPage::settings: render_settings(pixels,a,s); break;
+    case UiPage::presets: render_presets(pixels,a,s); break;
+    case UiPage::advanced: render_advanced(pixels,a,s); break;
+    case UiPage::help: render_help(pixels,a,s); break;
+    case UiPage::connecting: render_connecting(pixels,a,s); break;
+    case UiPage::streaming: render_streaming_page(pixels,a,s); break;
+    case UiPage::message: render_message(pixels,a,s); break;
+    }
+    return true;
+}
+
+// Streaming overlay: dims the live picture by half and draws the local
+// controls. Halving the channels is a shift-and-mask per pixel, vectorized
+// with SSE2 when available so the main thread keeps its 1 kHz pad poll while
+// the menu is open (the scalar path stays for other architectures).
+void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const UiState& s) {
+    if(!pixels || count<std::size_t(ui_width)*ui_height) return;
+    const std::size_t total=std::size_t(ui_width)*ui_height;
+#if defined(__x86_64__) || defined(_M_X64)
+    {
+        const auto half=_mm_set1_epi32(int(0x7f7f7f7fu));
+        const auto alpha=_mm_set1_epi32(int(0xff000000u));
+        std::size_t i=0;
+        for(;i+4<=total;i+=4) {
+            auto value=_mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels+i));
+            value=_mm_and_si128(_mm_srli_epi32(value,1),half);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(pixels+i),_mm_or_si128(value,alpha));
+        }
+        for(;i<total;++i) pixels[i]=((pixels[i]>>1)&0x7f7f7f7fu)|0xff000000u;
+    }
+#else
+    for(std::size_t i=0;i<total;++i) pixels[i]=((pixels[i]>>1)&0x7f7f7f7fu)|0xff000000u;
+#endif
+    // Session stats.
+    blend_rectangle(pixels,40,36,560,132,theme::overlay_panel,215);
+    border_color(pixels,40,36,560,132,3,theme::panel_line);
+    text_caption(pixels,a,"1920x1080  |  60 fps  |  H.264  |  30 Mbit/s",64,58,theme::text_dim);
+    text_caption(pixels,a,s.audio_active?"Audio: PCM 48 kHz  |  FIFO "+std::to_string(s.audio_fifo_ms)+" ms":
+        (s.audio_enabled?"Audio: aguardando":"Audio: desligado"),64,92,theme::text_dim);
+    text_caption(pixels,a,"Latencia: "+std::to_string(s.input_latency_ms)+" ms  |  Quadros: "+
+        std::to_string(s.stream_fps)+" fps  |  Fila: "+std::to_string(s.video_queue),64,126,theme::text_dim);
+    // Controls.
+    const int px=390,py=196,pw=500,ph=330;
+    blend_rectangle(pixels,px,py,pw,ph,theme::overlay_panel,230);
+    border_color(pixels,px,py,pw,ph,3,theme::selection);
+    text_center_body(pixels,a,"Transmissao",px+pw/2,py+26,theme::text);
+    const char* labels[3]={"Voltar ao Steam","Encerrar transmissao","Continuar"};
+    for(unsigned i=0;i<3;++i) {
+        const int bx=px+60,by=py+80+int(i)*74,bw=pw-120,bh=60;
+        const bool selected=s.overlay_focus==i;
+        gradient_rectangle(pixels,bx,by,bw,bh,selected?theme::accent:theme::card,
+            selected?theme::accent_dark:0xff0d3c66);
+        border_color(pixels,bx,by,bw,bh,3,selected?theme::selection:theme::panel_line);
+        text_center_body(pixels,a,labels[i],bx+bw/2,by+14,0xffffffff);
+    }
+    text_caption(pixels,a,"Voltar ao Steam abre a biblioteca no PC (PS).",px+64,py+296,theme::text_faint);
+    text_center_caption(pixels,a,"Touchpad ou Circulo: fechar  |  X: selecionar",640,680,theme::text_dim);
+}
+} // namespace steamlink

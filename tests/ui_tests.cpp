@@ -1,0 +1,341 @@
+#include "steamlink/ui.hpp"
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+static void check(bool condition,const char* message) {
+    if(!condition) { std::cerr<<"FAIL: "<<message<<'\n'; std::exit(1); }
+}
+static steamlink::UiAssets assets() {
+    steamlink::UiAssets a;
+    a.background.resize(std::size_t(steamlink::ui_width)*steamlink::ui_height*4);
+    // A fully opaque atlas makes every glyph a solid block; enough to assert
+    // ink placement without shipping the real font into the test binary.
+    a.font.assign(std::size_t(steamlink::ui_font_atlas_width)*steamlink::ui_font_atlas_height,0xff);
+    return a;
+}
+static steamlink::UiState ready_state() {
+    steamlink::UiState state;
+    state.searching=false;
+    state.host_found=true;
+    state.streaming_advertised=true;
+    state.hostname="STEAM-PC";
+    state.address="192.168.0.10";
+    state.host_port=27036;
+    state.host_count=1;
+    state.controller_connected=true;
+    state.diagnostic_result=0;
+    return state;
+}
+int main() {
+    constexpr std::uint32_t options=0x0008,up=0x0010,right=0x0020,down=0x0040,left=0x0080,
+        triangle=0x1000,circle_button=0x2000,cross=0x4000,square=0x8000,touchpad=0x100000;
+    steamlink::UiState state=ready_state();
+    // Home: the hero action starts pairing when the PC is not paired yet.
+    state.focus=0;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::pair &&
+          state.page==steamlink::UiPage::pairing,
+        "hero action begins pairing with a streaming host");
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::pair_resend,
+        "cross on the pairing page asks for a manual resend");
+    check(steamlink::ui_input(state,circle_button)==steamlink::UiAction::pair_cancel &&
+          state.page==steamlink::UiPage::home,
+        "circle cancels pairing and returns home");
+    // Paired device: the hero action opens the connecting page and plays.
+    state.page=steamlink::UiPage::home; state.focus=0; state.paired=true;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::play &&
+          state.page==steamlink::UiPage::connecting,
+        "paired device starts the session through the connecting page");
+    check(steamlink::ui_input(state,circle_button)==steamlink::UiAction::play_cancel &&
+          state.page==steamlink::UiPage::home,
+        "circle cancels the connecting page");
+    // Home focus ring: gear opens settings, question mark opens help.
+    state.focus=0;
+    steamlink::ui_input(state,right);
+    check(state.focus==1 && steamlink::ui_input(state,cross)==steamlink::UiAction::none &&
+          state.page==steamlink::UiPage::settings,
+        "gear opens settings");
+    steamlink::ui_input(state,circle_button);
+    state.focus=0;
+    steamlink::ui_input(state,right); steamlink::ui_input(state,right);
+    check(state.focus==2 && steamlink::ui_input(state,cross)==steamlink::UiAction::none &&
+          state.page==steamlink::UiPage::help,
+        "question mark opens help");
+    steamlink::ui_input(state,circle_button);
+    check(state.page==steamlink::UiPage::home,"circle returns home from help");
+    // Options opens settings from any menu page.
+    check(steamlink::ui_input(state,options)==steamlink::UiAction::none &&
+          state.page==steamlink::UiPage::settings,
+        "options opens settings");
+    // Settings: cards open the computers/presets pages, audio toggles, rows act.
+    state.focus=0;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::computers,"computer card opens the list");
+    state.page=steamlink::UiPage::settings;
+    state.focus=1;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::presets && state.focus==1,
+        "streaming card opens the presets with 1080p focused");
+    state.page=steamlink::UiPage::settings;
+    state.focus=2;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::audio_toggle,
+        "audio card toggles the audio negotiation");
+    state.focus=3;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::net_test,
+        "network test row requests a measurement");
+    state.focus=4;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::advanced,"performance row opens advanced");
+    state.page=steamlink::UiPage::settings;
+    state.focus=5;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::help,"help row opens help");
+    // Presets: unavailable cards explain themselves, the active one confirms,
+    // Personalizar opens the advanced page and the last row runs the test.
+    state.page=steamlink::UiPage::presets; state.focus=0;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::message && !state.message_title.empty(),
+        "Padrao preset explains it is unavailable");
+    state.page=steamlink::UiPage::presets; state.focus=1;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::message,"active preset confirms the profile");
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::home,"message page returns home");
+    state.page=steamlink::UiPage::presets; state.focus=2;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::message,"4K preset explains the limit");
+    state.page=steamlink::UiPage::presets; state.focus=3;
+    steamlink::ui_input(state,cross);
+    check(state.page==steamlink::UiPage::advanced,"Personalizar opens advanced");
+    state.page=steamlink::UiPage::presets; state.focus=4;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::net_test,
+        "presets page runs the network test");
+    // Advanced list scrolls through every row and stays bounded.
+    state.page=steamlink::UiPage::advanced; state.focus=0;
+    for(unsigned i=0;i<12;++i) steamlink::ui_input(state,down);
+    check(state.focus==0,"advanced focus wraps after the last row");
+    steamlink::ui_input(state,up);
+    check(state.focus==11,"advanced focus wraps backwards");
+    // Computers page: hosts are selectable cards, then the side actions.
+    state=ready_state();
+    state.page=steamlink::UiPage::computers;
+    state.host_count=2; state.selected_host=0; state.focus=1;
+    state.hosts={{"DESKTOP-A","192.168.0.20",true,true},{"DESKTOP-B","192.168.0.21",true,false}};
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::host_select &&
+          state.selected_host==1 && state.page==steamlink::UiPage::home,
+        "cross selects the focused computer");
+    state.page=steamlink::UiPage::computers; state.focus=2;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::net_test,
+        "first side action is the network test");
+    state.focus=3;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::rescan,
+        "second side action restarts discovery");
+    state.focus=0;
+    steamlink::ui_input(state,right);
+    check(state.focus==2,"right switches from the cards to the actions");
+    steamlink::ui_input(state,left);
+    check(state.focus==0,"left switches back to the cards");
+    // No hosts: the page offers a real rescan and the discovery animation.
+    state.host_count=0; state.host_found=false; state.searching=true; state.focus=0;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::none,
+        "searching page does not restart discovery twice");
+    check(steamlink::ui_input(state,triangle)==steamlink::UiAction::rescan &&
+          state.page==steamlink::UiPage::home,
+        "triangle restarts discovery from any menu page");
+    state.page=steamlink::UiPage::computers;
+    state.searching=false;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::rescan,
+        "empty list offers a rescan");
+    // Square still cycles the host on the home screen when there is more than
+    // one Steam PC on the LAN (physical 0.37 regression guard).
+    state=ready_state();
+    state.host_count=2;
+    check(steamlink::ui_input(state,square)==steamlink::UiAction::host_next,
+        "square cycles the discovered host");
+    state.host_count=1;
+    check(steamlink::ui_input(state,square)==steamlink::UiAction::none,
+        "square is inert with a single discovered host");
+    // Streaming: the pad belongs to the game until the touchpad opens the
+    // overlay; the overlay owns the directions and Cross afterwards.
+    state=ready_state();
+    state.page=steamlink::UiPage::streaming; state.paired=true;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::none &&
+          !state.stream_overlay,
+        "game keeps cross while streaming");
+    check(steamlink::ui_input(state,touchpad)==steamlink::UiAction::none &&
+          state.stream_overlay && state.overlay_focus==0,
+        "touchpad opens the local overlay");
+    steamlink::ui_input(state,down);
+    check(state.overlay_focus==1,"overlay focus moves down");
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::stream_end &&
+          !state.stream_overlay,
+        "overlay ends the session");
+    steamlink::ui_input(state,touchpad);
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::guide_pulse,
+        "overlay first action pulses Guide (back to Steam)");
+    check(steamlink::ui_input(state,touchpad)==steamlink::UiAction::none &&
+          !state.stream_overlay,
+        "touchpad closes the overlay again");
+    // Rendering bounds, guards and per-page ink.
+    const auto a=assets();
+    const std::size_t count=std::size_t(steamlink::ui_width)*steamlink::ui_height;
+    std::vector<std::uint32_t> guarded(count+2,0x12345678);
+    const steamlink::UiPage pages[]={
+        steamlink::UiPage::home,steamlink::UiPage::computers,steamlink::UiPage::pairing,
+        steamlink::UiPage::settings,steamlink::UiPage::presets,steamlink::UiPage::advanced,
+        steamlink::UiPage::help,steamlink::UiPage::connecting,steamlink::UiPage::streaming,
+        steamlink::UiPage::message,
+    };
+    state=ready_state();
+    state.hostname.assign(10000,'\xff'); // hostile length stays within bounds
+    state.notice.assign(4000,'\xff');
+    state.message_body.assign(4000,'\xff');
+    state.pin="7042";
+    state.pair_status=steamlink::PairStatus::waiting;
+    state.net_test=steamlink::NetTestState::good;
+    state.net_test_ms=4;
+    state.audio_active=true;
+    state.audio_fifo_ms=22;
+    state.stream_fps=60;
+    state.hosts={{"STEAM-PC","192.168.0.10",true,true},{"STEAM-NOTE","192.168.0.11",true,false}};
+    state.host_count=2;
+    for(const auto page : pages) {
+        state.page=page;
+        check(steamlink::ui_render(guarded.data()+1,count,a,state),"page renders");
+        check(guarded.front()==0x12345678 && guarded.back()==0x12345678,
+            "frame boundary guards hold on every page");
+    }
+    // The computers list must draw each discovered host, not the selected one
+    // repeated (a physical run showed the same PC twice).
+    {
+        std::vector<std::uint32_t> first(count),second(count);
+        state.page=steamlink::UiPage::computers;
+        state.focus=0;
+        check(steamlink::ui_render(first.data(),count,a,state),"render computers with two hosts");
+        state.hosts={{"WORKSTATION-01","192.168.0.30",true,true},{"LAPTOP-02","192.168.0.31",true,false}};
+        check(steamlink::ui_render(second.data(),count,a,state),"render computers with different hosts");
+        std::size_t diff=0;
+        for(std::size_t i=0;i<count;++i) if(first[i]!=second[i]) ++diff;
+        check(diff>2000,"the list draws the actual host names, not the selected one twice");
+    }
+    check(steamlink::ui_render(guarded.data()+1,count-1,a,state)==false,
+        "reject undersized framebuffer");
+    auto broken=assets(); broken.font.pop_back();
+    check(!steamlink::ui_render(guarded.data()+1,count,broken,state),
+        "reject incomplete font asset");
+    // PIN tiles contain glyph ink in the centred layout.
+    state.page=steamlink::UiPage::pairing;
+    std::vector<std::uint32_t> empty_pin(count),with_pin(count);
+    state.pin.clear();
+    check(steamlink::ui_render(empty_pin.data(),count,a,state),"render pairing without pin");
+    state.pin="7042";
+    check(steamlink::ui_render(with_pin.data(),count,a,state),"render pairing with pin");
+    std::size_t ink=0;
+    for(int y=steamlink::ui_scale_y(206);y<steamlink::ui_scale_y(356);++y)
+        for(int x=steamlink::ui_scale_x(298);x<steamlink::ui_scale_x(448);++x)
+            if(empty_pin[std::size_t(y)*steamlink::ui_width+x]!=with_pin[std::size_t(y)*steamlink::ui_width+x]) ++ink;
+    check(ink>200,"PIN glyphs draw inside the first tile");
+    // The streaming overlay dims the picture and draws its controls without
+    // leaving the buffer.
+    std::vector<std::uint32_t> video(count,0xffffffffu);
+    state.page=steamlink::UiPage::streaming;
+    state.stream_overlay=true;
+    steamlink::ui_render_overlay(video.data(),count,a,state);
+    check(video[0]==0xff7f7f7fu,"overlay dims the live picture by half");
+    check(video[std::size_t(steamlink::ui_scale_y(250))*steamlink::ui_width+
+          steamlink::ui_scale_x(640)]!=0xff7f7f7fu,"overlay panel is drawn");
+    // Stage text follows the real negotiation state.
+    state.session_ready=false; state.stream_pending=true; state.video_started=false;
+    state.stream_fps=0;
+    check(steamlink::ui_stage_text(state).find("Autorizando")!=std::string::npos,
+        "stage text reports authorization");
+    state.session_ready=true;
+    check(steamlink::ui_stage_text(state).find("Negociando")!=std::string::npos,
+        "stage text reports negotiation");
+    state.video_started=true;
+    check(steamlink::ui_stage_text(state).find("primeiro quadro")!=std::string::npos,
+        "stage text waits for the first frame");
+    state.stream_fps=60;
+    check(steamlink::ui_stage_text(state).find("Recebendo")!=std::string::npos,
+        "stage text reports the running video");
+    // The console menu only re-renders when a field the visible page draws
+    // changed (ui_state_equal); this is what stops the static screen from
+    // flickering. The physical 0.39 run showed the home screen re-flipping
+    // once per second because the discovery counter was compared everywhere.
+    {
+        steamlink::UiState base=ready_state(); // home
+        steamlink::UiState same=base;
+        check(steamlink::ui_state_equal(base,same),"identical states compare equal");
+        same.focus=1;
+        check(!steamlink::ui_state_equal(base,same),"focus change is visible");
+        same=base; same.queries=8;
+        check(steamlink::ui_state_equal(base,same),
+            "the discovery counter does not redraw the home screen");
+        same=base; same.tick=3;
+        check(steamlink::ui_state_equal(base,same),
+            "the animation tick does not redraw the home screen");
+        same=base; same.hosts={{"A","10.0.0.1",true,true}};
+        check(steamlink::ui_state_equal(base,same),
+            "the host list does not redraw the home screen");
+        same=base; same.net_test=steamlink::NetTestState::good; same.net_test_ms=3;
+        check(!steamlink::ui_state_equal(base,same),"network test change is visible on home");
+        same=base; same.notice="encerrada"; same.notice_bad=true;
+        check(!steamlink::ui_state_equal(base,same),"notice change is visible on home");
+        same=base; same.hostname="OUTRO-PC";
+        check(!steamlink::ui_state_equal(base,same),"computer change is visible on home");
+        same=base; same.paired=true;
+        check(!steamlink::ui_state_equal(base,same),"pairing change is visible on home");
+        same=base; same.controller_connected=false;
+        check(!steamlink::ui_state_equal(base,same),"controller change is visible on home");
+        same=base; same.searching=true; same.host_found=false;
+        check(!steamlink::ui_state_equal(base,same),"discovery state change is visible on home");
+        // The computers page does draw the counter, the animation and the list.
+        base=ready_state();
+        base.page=steamlink::UiPage::computers;
+        base.host_count=2;
+        base.hosts={{"STEAM-PC","192.168.0.10",true,true},
+                    {"STEAM-NOTE","192.168.0.11",true,false}};
+        same=base; same.queries=8;
+        check(!steamlink::ui_state_equal(base,same),
+            "the discovery counter redraws the computers page");
+        same=base; same.tick=3;
+        check(!steamlink::ui_state_equal(base,same),
+            "the animation tick redraws the computers page");
+        same=base; same.hosts={{"A","10.0.0.1",true,true}};
+        check(!steamlink::ui_state_equal(base,same),"host list change is visible on the computers page");
+        same=base; same.hosts[1].paired=true;
+        check(!steamlink::ui_state_equal(base,same),"paired row change is visible on the computers page");
+        // The connecting page animates and follows the negotiation.
+        base=ready_state();
+        base.page=steamlink::UiPage::connecting;
+        same=base; same.tick=4;
+        check(!steamlink::ui_state_equal(base,same),"the connecting animation redraws");
+        same=base; same.session_ready=true;
+        check(!steamlink::ui_state_equal(base,same),"negotiation progress redraws the connecting page");
+        same=base; same.stream_fps=60;
+        check(!steamlink::ui_state_equal(base,same),"the first frame redraws the connecting page");
+        same=base; same.queries=9;
+        check(steamlink::ui_state_equal(base,same),
+            "the discovery counter does not redraw the connecting page");
+        // Live audio status belongs to the pages that print it.
+        base=ready_state();
+        base.page=steamlink::UiPage::advanced;
+        same=base; same.audio_active=true; same.audio_fifo_ms=20;
+        check(!steamlink::ui_state_equal(base,same),"audio status change is visible on the advanced page");
+        base=ready_state();
+        base.page=steamlink::UiPage::settings;
+        same=base; same.audio_active=true;
+        check(!steamlink::ui_state_equal(base,same),"audio status change is visible on settings");
+        same=base; same.queries=7;
+        check(steamlink::ui_state_equal(base,same),"the discovery counter does not redraw settings");
+        // The message page follows its own text only.
+        base=ready_state();
+        base.page=steamlink::UiPage::message;
+        base.message_title="Aviso"; base.message_body="texto";
+        same=base; same.notice="outra";
+        check(steamlink::ui_state_equal(base,same),"the home notice does not redraw the message page");
+        same=base; same.message_body="outro";
+        check(!steamlink::ui_state_equal(base,same),"message text change is visible");
+    }
+    std::cout<<"PASS: UI pages, navigation, audio toggle, overlay, honest states, PIN rendering and bounds\n";
+}

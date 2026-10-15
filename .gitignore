@@ -1,0 +1,54 @@
+# Production repository: only what is needed to build, test, package and use the
+# client is published. Local research material, references, captures, evidence
+# and machine-specific state stay out.
+
+# Build outputs and toolchain products
+/build/
+/ps4/build/
+/ps4/dump/
+/captures/
+/artifacts/
+*.pkg
+*.apkm
+*.elf
+*.oelf
+*.o
+*.a
+*.exe
+*.pdb
+eboot.bin
+probe.gp4
+
+# Dependencies
+/node_modules/
+
+# Local research material and references (never published)
+/docs/
+/engenheria/
+/results/
+/logs/
+/tmp/
+/temp/
+/.playwright-mcp/
+build-ps4-log.txt
+probe-run.log
+
+# Research tooling: only the diagnostic helpers used by the documentation and
+# the local preview stay tracked; everything else is machine-local.
+/tools/*
+!/tools/audio-log-check.mjs
+!/tools/ui-preview.cpp
+
+# Local build/automation helpers that depend on a research environment
+/scripts/frame-to-png.mjs
+/scripts/run-shadps4.mjs
+/scripts/test-network.mjs
+
+# Captures, dumps and generated frames
+*.log
+*.bgra
+*.nv12
+*.au
+*.cap
+*.pcap
+*.pcapng

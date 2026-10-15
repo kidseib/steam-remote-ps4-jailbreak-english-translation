@@ -1,0 +1,23 @@
+{
+  "name": "steamlink-ps4",
+  "version": "1.0.35",
+  "private": true,
+  "description": "Cliente Steam Remote Play (homebrew) para PS4 com GoldHEN",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "test:ps4-format": "node --test tests/orbis-format.test.mjs",
+    "build:ps4": "node scripts/build-ps4.mjs",
+    "package:ps4": "node scripts/build-ps4.mjs --pkg",
+    "verify:ps4": "node scripts/verify-ps4.mjs",
+    "package:ps4:boot": "node scripts/build-ps4.mjs --pkg --boot",
+    "verify:ps4:boot": "node scripts/verify-ps4.mjs --boot"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "sharp": "0.35.5",
+    "tweetnacl": "1.0.3"
+  }
+}

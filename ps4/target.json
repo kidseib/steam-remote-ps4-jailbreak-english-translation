@@ -1,0 +1,25 @@
+{
+  "application": "Steam Link PS4",
+  "version": "1.0.35",
+  "model": "PS4 Slim",
+  "firmware": "13.52",
+  "goldhen": "v2.4b18.12",
+  "sdk": "OpenOrbis",
+  "hardware_validated": true,
+  "hardware_validation_scope": "1080p60 H.264 through sceVideodec2, DualShock 4 Remote HID, Raw PCM 48 kHz stereo audio and the Steam Link UI validated on a physical PS4 Slim",
+  "features": {
+    "discovery": "UDP 27036 broadcast and directed queries",
+    "pairing": "4-digit PIN, RSA-2048 key escrow and X25519 key exchange",
+    "video": "1920x1080 H.264 hardware decoding into registered BGRA buffers",
+    "audio": "Raw PCM 48 kHz stereo through sceAudioOut (dedicated thread, ~21 ms FIFO target, 256-frame blocks)",
+    "input": "Remote HID DualShock 4",
+    "ui": "Steam Link style home, computers, pairing, settings, presets, advanced, connecting and streaming overlay",
+    "session_end": "host stop and media silence return to the home screen and restart discovery",
+    "shutdown": "SIGTERM/SIGINT/SIGHUP/SIGQUIT handled; threads joined and ports released before main returns"
+  },
+  "package": {
+    "content_id": "IV0000-STLQ00001_00-STEAMLINKPROBE00",
+    "title_id": "STLQ00001",
+    "release_file": "SteamLinkPs4_1.0.35.pkg"
+  }
+}
