@@ -463,7 +463,8 @@ int main() {
             std::fprintf(log,
                 "UI heartbeat t=%us frames=%u page=%d tick=%u video=%llu fps=%u audio=%d fifo=%ums underflows=%llu packets=%llu "
                 "ui_flips=%llu video_flips=%llu ui_render=%lluus ui_writeback=%lluus ui_flip=%lluus "
-                "present_age_avg=%lluus input_avg=%lluus rejected=%u net=%ums\n",
+                "present_age_avg=%lluus input_avg=%lluus rejected=%u net=%ums "
+                "ctrl_acks=%llu ctrl_nacks=%llu ctrl_retx=%llu ctrl_win=%u ctrl_reconnect=%llu\n",
                 unsigned(now/1000000ull),frame,int(state.page),state.tick,
                 static_cast<unsigned long long>(streaming.frames_published()),
                 state.stream_fps,state.audio_active?1:0,state.audio_fifo_ms,
@@ -476,7 +477,12 @@ int main() {
                 static_cast<unsigned long long>(display.last_flip_us()),
                 static_cast<unsigned long long>(streaming.video_present_age_average()),
                 static_cast<unsigned long long>(streaming.input_latency_average()),
-                present_rejected,state.net_test_ms);
+                present_rejected,state.net_test_ms,
+                static_cast<unsigned long long>(streaming.control_acks()),
+                static_cast<unsigned long long>(streaming.control_nacks()),
+                static_cast<unsigned long long>(streaming.control_retransmits()),
+                streaming.control_in_flight(),
+                static_cast<unsigned long long>(streaming.control_reconnects()));
         }
         // With the asynchronous flip the loop is no longer paced by vsync, so
         // it idles briefly to keep the pad poll (and the HID reports) at ~1 kHz

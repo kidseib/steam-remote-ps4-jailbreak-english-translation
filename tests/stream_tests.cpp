@@ -1,4 +1,5 @@
 #include "steamlink/stream_session.hpp"
+#include "steamlink/control_window.hpp"
 #include "hid_parity_fixture.inc"
 #include <algorithm>
 #include <cstdlib>
@@ -595,5 +596,59 @@ int main() {
         check(dpad_mapped.dpad_up && dpad_mapped.dpad_down && !dpad_mapped.dpad_left &&
               !dpad_mapped.dpad_right, "pad dpad directions map 1:1");
     }
-    std::cout << "PASS: CRC32C, stream frame crypto (OpenSSL cross-check), connect packet, media negotiation (H264 + Raw PCM audio), remote HID, legacy gamepad\n";
+    {
+        // Reliable control window: cumulative ACKs, NACK bitmasks, wrap-around
+        // and the full-window guard. Without this the host stalls the channel
+        // forever after one lost control datagram.
+        steamlink::ControlWindow window(8);
+        window.reset(2);
+        const Bytes first{1, 2, 3};
+        const Bytes second{4, 5, 6};
+        check(window.next_sequence() == 2 && window.in_flight() == 0 && !window.full(),
+              "control window starts empty at the first sequence");
+        window.store(first, 1000);
+        window.store(second, 2000);
+        check(window.next_sequence() == 4 && window.in_flight() == 2,
+              "control window assigns sequential ids");
+        std::uint16_t sequence = 0;
+        std::uint64_t sent = 0;
+        const auto* oldest = window.oldest_packet(&sequence, &sent);
+        check(oldest != nullptr && sequence == 2 && sent == 1000 && *oldest == first,
+              "control window exposes the oldest unconfirmed packet");
+        check(window.acknowledge(2) == 1 && window.in_flight() == 1 &&
+              window.oldest_packet(&sequence) != nullptr && sequence == 3,
+              "cumulative ack releases only what it covers");
+        check(window.acknowledge(1) == 0, "an old ack releases nothing");
+        // NACK: bit 0 of the first byte names the sequence itself, bit 1 the
+        // next id, and so on; only ids still in flight are marked.
+        window.store(first, 3000); // sequence 4
+        const std::uint8_t mask[2] = {0x05, 0x01}; // ids 4, 6 and 12
+        check(window.mark_missing(4, mask, 2) == 1,
+              "nack marks the missing ids that are still in flight");
+        check(window.oldest_packet(&sequence, &sent) != nullptr && sequence == 3 && sent == 2000,
+              "a marked id keeps its place in the window");
+        check(window.acknowledge(4) == 2 && window.in_flight() == 0,
+              "acknowledging the newest id releases the whole window");
+        // Wrap-around: the window must follow the 16-bit sequence space.
+        window.reset(0xfffe);
+        window.store(first, 4000);
+        window.store(second, 5000);
+        check(window.acknowledge(0xfffe) == 1 && window.in_flight() == 1,
+              "cumulative ack crosses the 16-bit wrap");
+        check(window.contains(0xffff) && !window.contains(0xfffe),
+              "window membership follows the wrapped ids");
+        window.store(first, 6000);
+        check(window.next_sequence() == 1 && window.contains(0) && window.contains(0xffff),
+              "the window keeps assigning ids across the wrap");
+        check(window.acknowledge(0) == 2 && window.in_flight() == 0,
+              "a wrapped cumulative ack releases the older ids");
+        // Full window: callers must skip new messages instead of overflowing.
+        window.reset(0);
+        for (unsigned i = 0; i < 8; ++i) window.store(first, 6000 + i);
+        check(window.full() && window.in_flight() == 8,
+              "control window reports when it is full");
+        check(window.acknowledge(7) == 8 && !window.full() && window.in_flight() == 0,
+              "acknowledging everything frees the window");
+    }
+    std::cout << "PASS: CRC32C, stream frame crypto (OpenSSL cross-check), connect packet, media negotiation (H264 + Raw PCM audio), remote HID, legacy gamepad, reliable control window\n";
 }

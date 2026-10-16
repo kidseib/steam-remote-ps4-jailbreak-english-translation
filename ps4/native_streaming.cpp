@@ -224,7 +224,10 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     media_negotiation_complete_ = false;
     media_send_counter_ = 0;
     media_recv_counter_ = 0;
-    media_control_sequence_ = 2;
+    control_window_.reset(0);
+    control_retransmit_last_us_ = 0;
+    remote_hid_last_report_.clear();
+    remote_hid_last_report_us_ = 0;
     video_channel_ = video_codec_ = video_width_ = video_height_ = 0;
     raw_video_.clear(); raw_video_message_.clear(); video_pending_fragments_.clear();
     raw_video_offset_ = 0; raw_video_synced_ = true;
@@ -473,6 +476,15 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         state.stream_detail = "transporte de midia ainda nao suportado";
         return;
     }
+    if (media_reconnect_requested_) {
+        // Rebuild the media connection from scratch (new connection id,
+        // handshake, encryption counters and control window). This is the
+        // recovery that used to require closing and reopening the application.
+        media_reconnect_requested_ = false;
+        if (media_socket_ >= 0) sceNetSocketClose(media_socket_);
+        media_socket_ = -1;
+        if (log) std::fprintf(log, "media reconnect: connection dropped, rebuilding\n");
+    }
     if (media_socket_ < 0) {
         media_socket_ = sceNetSocket("steamlink-media", ORBIS_NET_AF_INET, ORBIS_NET_SOCK_DGRAM, 0);
         if (media_socket_ < 0) {
@@ -523,7 +535,10 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         media_negotiation_complete_ = false;
         media_negotiation_complete_us_ = 0;
         media_send_counter_ = media_recv_counter_ = 0;
-        media_control_sequence_ = 2;
+        control_window_.reset(0);
+        control_retransmit_last_us_ = 0;
+        remote_hid_last_report_.clear();
+        remote_hid_last_report_us_ = 0;
         last_keep_alive_ = 0;
         remote_hid_negotiated_ = false;
         remote_hid_list_sent_ = false;
@@ -672,6 +687,42 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                 if (send_media_packet(ack)) ++media_acks_;
             }
         }
+        // Reliable-channel feedback from the host. The cumulative ACK (wire
+        // type 7) releases every control packet up to its sequence; the NACK
+        // (wire type 8) carries a bitmask of the missing ids, one per bit
+        // starting at its sequence, so they can be resent immediately.
+        const bool feedback = media_connected_ && count >= 21 &&
+            reply[4] == 1 && reply[2] == media_server_connection_id_ &&
+            reply[3] == media_connection_id_;
+        if (feedback && (reply[0] & 0x7f) == 7) {
+            std::uint32_t wire_crc = 0;
+            for (unsigned j = 0; j < 4; ++j)
+                wire_crc |= std::uint32_t(reply[count - 4 + j]) << (8 * j);
+            if (steamlink::crc32c(reply.data(), count - 4) == wire_crc) {
+                const auto sequence = std::uint16_t(reply[7]) | (std::uint16_t(reply[8]) << 8);
+                const auto released = control_window_.acknowledge(sequence);
+                ++control_acks_received_;
+                if (log && (control_acks_received_ <= 5 || control_acks_received_ % 500 == 0))
+                    std::fprintf(log, "media control ack sequence=%u released=%u inflight=%u\n",
+                        unsigned(sequence), released, control_window_.in_flight());
+            }
+        }
+        if (feedback && (reply[0] & 0x7f) == 8) {
+            std::uint32_t wire_crc = 0;
+            for (unsigned j = 0; j < 4; ++j)
+                wire_crc |= std::uint32_t(reply[count - 4 + j]) << (8 * j);
+            if (steamlink::crc32c(reply.data(), count - 4) == wire_crc) {
+                const auto sequence = std::uint16_t(reply[7]) | (std::uint16_t(reply[8]) << 8);
+                std::size_t mask_bytes = std::size_t(count) - 4 - 19;
+                if (mask_bytes > 16) mask_bytes = 16;
+                const auto marked = control_window_.mark_missing(sequence,
+                    reply.data() + 19, mask_bytes);
+                ++control_nacks_received_;
+                if (log) std::fprintf(log,
+                    "media control nack sequence=%u bytes=%zu missing=%u inflight=%u\n",
+                    unsigned(sequence), mask_bytes, marked, control_window_.in_flight());
+            }
+        }
         if (media_handshake_sent_ && !media_server_handshake_ &&
             steamlink::stream_plain_control_payload(reply, media_connection_id_,
                 media_server_connection_id_,
@@ -711,26 +762,18 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                             requested_video_width_, requested_video_height_, requested_video_bitrate_,
                             "Steam Link PS4", requested_video_fps_, requested_video_codec_,
                             audio_requested_codec_);
-                        const auto request = steamlink::stream_encrypted_control_packet(
-                            media_connection_id_, media_server_connection_id_,
-                            steamlink::StreamControl::negotiation_set_config, body,
-                            static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-                            session_key_, media_send_counter_++);
-                        media_config_sent_ = send_media_packet(request);
+                        media_config_sent_ = send_control_packet(
+                            steamlink::StreamControl::negotiation_set_config, body, log);
                         if (log) std::fprintf(log,
-                            "media NegotiationInit=%zuB SetConfig sent=%d bytes=%zu video=codec%u %ux%u@%u audio=codec%u\n",
-                            decrypted.size(), media_config_sent_ ? 1 : 0, request.size(),
+                            "media NegotiationInit=%zuB SetConfig sent=%d video=codec%u %ux%u@%u audio=codec%u\n",
+                            decrypted.size(), media_config_sent_ ? 1 : 0,
                             requested_video_codec_, requested_video_width_, requested_video_height_,
                             requested_video_fps_, audio_requested_codec_);
                     }
                 } else if (id == steamlink::StreamControl::negotiation_set_config &&
                            media_config_sent_ && !media_negotiation_complete_) {
-                    const auto complete = steamlink::stream_encrypted_control_packet(
-                        media_connection_id_, media_server_connection_id_,
-                        steamlink::StreamControl::negotiation_complete, {},
-                        static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-                        session_key_, media_send_counter_++);
-                    media_negotiation_complete_ = send_media_packet(complete);
+                    media_negotiation_complete_ = send_control_packet(
+                        steamlink::StreamControl::negotiation_complete, {}, log);
                     if (media_negotiation_complete_) media_negotiation_complete_us_ = now;
                     if (log) std::fprintf(log, "media NegotiationComplete sent=%d\n",
                         media_negotiation_complete_ ? 1 : 0);
@@ -939,29 +982,22 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         // CStreamClient::OnStreamConnected: ClientHandshake(info={}) is the
         // FIRST control frame. Authentication is not sent until the server's
         // ServerHandshake reply has arrived on this same reliable channel.
+        // Both go through the outgoing window: a lost handshake used to stall
+        // the whole session until the attempt timed out.
         const steamlink::Bytes info{0x0a, 0x00};
-        const auto handshake = steamlink::stream_plain_control_packet(media_connection_id_,
-            media_server_connection_id_,
-            steamlink::StreamControl::client_handshake, info,
-            static_cast<std::uint32_t>(now / 1000), 0);
-        media_handshake_sent_ = send_media_packet(handshake);
-        if (log) std::fprintf(log, "media ClientHandshake sent=%d bytes=%zu\n",
-            media_handshake_sent_ ? 1 : 0, handshake.size());
+        media_handshake_sent_ = send_control_packet(
+            steamlink::StreamControl::client_handshake, info, log);
+        if (log) std::fprintf(log, "media ClientHandshake sent=%d\n",
+            media_handshake_sent_ ? 1 : 0);
     }
     if (media_server_handshake_ && !media_auth_sent_) {
-        const auto auth = steamlink::stream_authentication_request(media_connection_id_,
-            media_server_connection_id_,
-            session_key_, static_cast<std::uint32_t>(now / 1000), 1);
-        media_auth_sent_ = send_media_packet(auth);
-        if (log) std::fprintf(log, "media auth sent=%d bytes=%zu\n",
-            media_auth_sent_ ? 1 : 0, auth.size());
+        media_auth_sent_ = send_control_packet(
+            steamlink::StreamControl::authentication_request, {}, log);
+        if (log) std::fprintf(log, "media auth sent=%d\n", media_auth_sent_ ? 1 : 0);
     }
     if (media_negotiation_complete_ && now - last_keep_alive_ >= 2000000ull) {
-        const auto keep_alive = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_, steamlink::StreamControl::keep_alive,
-            {}, static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        if (send_media_packet(keep_alive)) last_keep_alive_ = now;
+        if (send_control_packet(steamlink::StreamControl::keep_alive, {}, log))
+            last_keep_alive_ = now;
     }
     if (media_negotiation_complete_ && video_codec_ == 4 &&
         __atomic_exchange_n(&video_host_notify_, false, __ATOMIC_ACQ_REL)) {
@@ -976,12 +1012,8 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                 video_last_decoded_frame_id_ + 1u : unsigned(video_last_au_frame_id_);
             const auto body = steamlink::stream_video_overflow_protobuf(
                 first, unsigned(video_last_au_frame_id_));
-            const auto packet = steamlink::stream_encrypted_control_packet(
-                media_connection_id_, media_server_connection_id_,
-                steamlink::StreamControl::video_overflow, body,
-                static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-                session_key_, media_send_counter_++);
-            if (send_media_packet(packet)) ++video_data_lost_sent_;
+            if (send_control_packet(steamlink::StreamControl::video_overflow, body, log))
+                ++video_data_lost_sent_;
             const std::vector<std::uint16_t> lost{media_data_sequence_};
             const auto data_lost = steamlink::stream_video_data_lost_packet(
                 media_connection_id_, media_server_connection_id_,
@@ -1021,6 +1053,9 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         if (pad_transport_ == PadTransport::legacy_gamepad) send_gamepad_messages(log, now);
         else if (remote_hid_negotiated_) send_remote_hid_messages(log, now);
     }
+    // Keep the reliable channel alive: resend unconfirmed control packets and
+    // rebuild the connection when the host stops confirming anything.
+    control_retransmit_tick(log, state, now);
 }
 
 // Remote HID (control 106): announce the DualShock 4, answer every host
@@ -1042,11 +1077,11 @@ void NativeStreaming::send_remote_hid_messages(FILE* log, std::uint64_t now) {
         const auto& response = remote_hid_responses_[tail];
         const auto body = steamlink::stream_remote_hid_response(response.request_id,
             response.result, response.data);
-        const auto packet = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_, steamlink::StreamControl::remote_hid,
-            body, static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        if (send_media_packet(packet) && log)
+        // A full window means the host is behind: keep the answer queued for the
+        // next tick instead of dropping it (the host blocks while it opens the
+        // device).
+        if (!send_control_packet(steamlink::StreamControl::remote_hid, body, log)) break;
+        if (log)
             std::fprintf(log, "media remote hid response id=%u result=%d data=%zu sent\n",
                 response.request_id, response.result, response.data.size());
         tail = (tail + 1) % remote_hid_response_slots_;
@@ -1056,11 +1091,7 @@ void NativeStreaming::send_remote_hid_messages(FILE* log, std::uint64_t now) {
         if (!media_negotiation_complete_us_ || !video_channel_) return;
         if (now - media_negotiation_complete_us_ < 2500000ull) return;
         const auto body = steamlink::stream_remote_hid_device_list("sdl://0", 0x054c, 0x09cc);
-        const auto packet = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_, steamlink::StreamControl::remote_hid,
-            body, static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        remote_hid_list_sent_ = send_media_packet(packet);
+        remote_hid_list_sent_ = send_control_packet(steamlink::StreamControl::remote_hid, body, log);
         remote_hid_list_us_ = now;
         if (log) std::fprintf(log,
             "media remote hid device list sent=%d bytes=%zu after=%llums\n",
@@ -1070,8 +1101,9 @@ void NativeStreaming::send_remote_hid_messages(FILE* log, std::uint64_t now) {
     }
     // Reports flow only after the host asks (DeviceStartInputReports), carry
     // the host-assigned device index and are padded to the length the host
-    // requested. A controller streams continuously, so one report goes out per
-    // tick up to ~250 Hz.
+    // requested. Like a real HID device the stream is change-driven, with a
+    // periodic refresh: blasting identical reports at 250 Hz only filled the
+    // reliable window with duplicates.
     if (!remote_hid_reports_active_) return;
     if (now - pad_last_report_us_ < 4000ull) return;
     const std::size_t report_length = remote_hid_report_length_ ? remote_hid_report_length_ : 73u;
@@ -1088,12 +1120,14 @@ void NativeStreaming::send_remote_hid_messages(FILE* log, std::uint64_t now) {
         report_state.rx != remote_hid_last_sent_.rx || report_state.ry != remote_hid_last_sent_.ry ||
         report_state.l2 != remote_hid_last_sent_.l2 || report_state.r2 != remote_hid_last_sent_.r2;
     const auto report = steamlink::stream_sdl_gamepad_report(report_state, report_length);
+    const bool refresh = remote_hid_last_report_us_ == 0 ||
+        now - remote_hid_last_report_us_ >= remote_hid_refresh_us;
+    if (!changed && !refresh) return;
+    if (report == remote_hid_last_report_ && !refresh) return;
     const auto body = steamlink::stream_remote_hid_reports(remote_hid_device_index_, report);
-    const auto packet = steamlink::stream_encrypted_control_packet(
-        media_connection_id_, media_server_connection_id_, steamlink::StreamControl::remote_hid,
-        body, static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-        session_key_, media_send_counter_++);
-    if (send_media_packet(packet)) {
+    if (send_control_packet(steamlink::StreamControl::remote_hid, body, log)) {
+        remote_hid_last_report_ = report;
+        remote_hid_last_report_us_ = now;
         ++remote_hid_reports_sent_;
         pad_last_report_us_ = now;
         if (changed) {
@@ -1511,12 +1545,8 @@ void NativeStreaming::send_gamepad_messages(FILE* log, std::uint64_t now) {
         if (!media_negotiation_complete_us_ || !video_channel_) return;
         if (now - media_negotiation_complete_us_ < 2500000ull) return;
         const auto body = steamlink::stream_gamepad_attached(0, 2, 0); // Xbox 360 style
-        const auto packet = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_,
-            steamlink::StreamControl::gamepad_attached, body,
-            static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        gamepad_attached_ = send_media_packet(packet);
+        gamepad_attached_ = send_control_packet(
+            steamlink::StreamControl::gamepad_attached, body, log);
         gamepad_attached_us_ = now;
         if (log) std::fprintf(log, "media gamepad attach sent=%d after=%llums\n",
             gamepad_attached_ ? 1 : 0,
@@ -1528,12 +1558,7 @@ void NativeStreaming::send_gamepad_messages(FILE* log, std::uint64_t now) {
     unsigned sent = 0;
     const auto emit = [&](steamlink::GamepadInput input, float value) {
         const auto body = steamlink::stream_gamepad_event(0, input, value);
-        const auto packet = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_,
-            steamlink::StreamControl::gamepad_event, body,
-            static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        if (send_media_packet(packet)) {
+        if (send_control_packet(steamlink::StreamControl::gamepad_event, body, log)) {
             ++gamepad_events_sent_;
             ++sent;
         } else {
@@ -2642,6 +2667,101 @@ bool NativeStreaming::send_media_packet(const steamlink::Bytes& packet) {
     return sceNetSendto(media_socket_, packet.data(), packet.size(), 0,
         reinterpret_cast<OrbisNetSockaddr*>(&target), sizeof(target)) == static_cast<int>(packet.size());
 }
+
+// Builds a reliable control message (wire type 5), keeps a copy in the
+// outgoing window and sends it. The host consumes control messages strictly in
+// sequence order and only confirms them with cumulative ACKs (wire type 7), so
+// a message that is lost must be resent from this window until the ACK covers
+// it. Sending without the window stalled the channel on the first lost
+// datagram and killed the virtual controller for the rest of the session.
+bool NativeStreaming::send_control_packet(steamlink::StreamControl id,
+                                          const steamlink::Bytes& body, FILE* log) {
+    if (control_window_.full()) return false;
+    const auto now = sceKernelGetProcessTime();
+    const auto sequence = control_window_.next_sequence();
+    const auto timestamp = static_cast<std::uint32_t>(now / 1000);
+    const auto message = static_cast<std::uint32_t>(id);
+    steamlink::Bytes packet;
+    if (message == static_cast<std::uint32_t>(steamlink::StreamControl::authentication_request)) {
+        // Special layout: version plus the HMAC-SHA256 token of the session key.
+        packet = steamlink::stream_authentication_request(media_connection_id_,
+            media_server_connection_id_, session_key_, timestamp, sequence);
+    } else if (message == 1 || message == 2 || message == 6 || message == 7) {
+        // IDs 1, 2, 6 and 7 stay unencrypted (SendControlMessage bitmask 0xc6).
+        packet = steamlink::stream_plain_control_packet(media_connection_id_,
+            media_server_connection_id_, id, body, timestamp, sequence);
+    } else {
+        packet = steamlink::stream_encrypted_control_packet(media_connection_id_,
+            media_server_connection_id_, id, body, timestamp, sequence,
+            session_key_, media_send_counter_++);
+    }
+    if (packet.empty()) return false;
+    control_window_.store(packet, now);
+    if (!send_media_packet(packet)) {
+        if (log) std::fprintf(log, "media control send failed sequence=%u id=%u\n",
+            unsigned(sequence), message);
+        return false;
+    }
+    return true;
+}
+
+// Resends the oldest unacknowledged control packet once the timeout expires and
+// rebuilds the media connection when the host stops confirming anything. A
+// host whose expected sequence sits permanently behind the client's drops every
+// later packet ("Received packet with expected sequence ..., dropped"), so the
+// only recovery is a fresh channel: new connection id, handshake, counters and
+// control window.
+void NativeStreaming::control_retransmit_tick(FILE* log, steamlink::UiState& state,
+                                              std::uint64_t now) {
+    constexpr std::uint64_t retransmit_timeout_us = 60000ull;   // oldest packet age
+    constexpr std::uint64_t retransmit_interval_us = 20000ull;  // at most one resend
+    constexpr std::uint64_t stall_us = 5000000ull;              // 5 s without progress
+    constexpr std::uint64_t reconnect_interval_us = 15000000ull;
+    constexpr std::uint64_t reconnect_limit = 4; // per session, avoid a loop
+    if (!media_connected_ || media_reconnect_requested_) return;
+    std::uint16_t sequence = 0;
+    std::uint64_t sent_us = 0;
+    const auto* packet = control_window_.oldest_packet(&sequence, &sent_us);
+    if (packet == nullptr) {
+        return;
+    }
+    const auto age = now >= sent_us ? now - sent_us : 0;
+    // The channel is dead only when the host keeps failing to confirm a full
+    // window for seconds. Rebuilding the media connection then gives both sides
+    // a fresh channel, which is the in-app equivalent of closing and reopening
+    // the application.
+    if (media_negotiation_complete_ && control_window_.full() && age >= stall_us &&
+        now - control_last_reconnect_us_ >= reconnect_interval_us &&
+        control_reconnects_ < reconnect_limit) {
+        state.stream_detail = "controle sem resposta - reconectando";
+        request_media_reconnect(log, "host nao confirma o canal de controle");
+        return;
+    }
+    if (age < retransmit_timeout_us) return;
+    if (now - control_retransmit_last_us_ < retransmit_interval_us) return;
+    control_retransmit_last_us_ = now;
+    if (!send_media_packet(*packet)) return;
+    ++control_retransmits_;
+    control_window_.mark_sent(sequence, now);
+    if (log && (control_retransmits_ <= 5 || control_retransmits_ % 200 == 0))
+        std::fprintf(log, "media control retransmit sequence=%u age=%llums inflight=%u/%u\n",
+            unsigned(sequence), static_cast<unsigned long long>(age / 1000),
+            control_window_.in_flight(), control_window_.capacity());
+}
+
+// Drops the media connection so the next media tick rebuilds it from scratch
+// (new connection id, handshake, encryption counters and control window). This
+// is the in-app equivalent of closing and reopening the application, which was
+// the only thing that recovered a desynchronized control channel before.
+void NativeStreaming::request_media_reconnect(FILE* log, const char* reason) {
+    if (media_reconnect_requested_) return;
+    media_reconnect_requested_ = true;
+    control_last_reconnect_us_ = sceKernelGetProcessTime();
+    ++control_reconnects_;
+    if (log) std::fprintf(log, "media reconnect requested reason=%s count=%llu\n",
+        reason, static_cast<unsigned long long>(control_reconnects_));
+}
+
 bool NativeStreaming::start_media_receiver(FILE* log) {
     stop_media_receiver();
     media_queue_.clear();
@@ -2744,13 +2864,7 @@ void NativeStreaming::stop() {
     if (gamepad_attached_ && media_socket_ >= 0 && media_connected_ &&
         media_negotiation_complete_ && !session_key_.empty()) {
         const auto body = steamlink::stream_gamepad_detached(0);
-        const auto now = sceKernelGetProcessTime();
-        const auto packet = steamlink::stream_encrypted_control_packet(
-            media_connection_id_, media_server_connection_id_,
-            steamlink::StreamControl::gamepad_detached, body,
-            static_cast<std::uint32_t>(now / 1000), media_control_sequence_++,
-            session_key_, media_send_counter_++);
-        send_media_packet(packet);
+        send_control_packet(steamlink::StreamControl::gamepad_detached, body, log_);
     }
     if (socket_ >= 0) sceNetSocketClose(socket_);
     socket_ = -1;

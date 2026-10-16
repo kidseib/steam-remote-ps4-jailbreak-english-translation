@@ -1,5 +1,6 @@
 #pragma once
 #include "steamlink/audio_fifo.hpp"
+#include "steamlink/control_window.hpp"
 #include "steamlink/pairing.hpp"
 #include "steamlink/stream_session.hpp"
 #include "steamlink/ui.hpp"
@@ -63,6 +64,15 @@ public:
         return hid_input_latency_samples_ ? hid_input_latency_total_ / hid_input_latency_samples_ : 0;
     }
     std::uint64_t input_latency_maximum() const { return hid_input_latency_max_; }
+    // Reliable control channel health (heartbeat/debug): the host confirms
+    // control packets with cumulative ACKs and asks for the missing ones with
+    // NACKs; the client resends from the window and rebuilds the connection
+    // when the host stops confirming anything.
+    std::uint64_t control_acks() const { return control_acks_received_; }
+    std::uint64_t control_nacks() const { return control_nacks_received_; }
+    std::uint64_t control_retransmits() const { return control_retransmits_; }
+    std::uint64_t control_reconnects() const { return control_reconnects_; }
+    unsigned control_in_flight() const { return control_window_.in_flight(); }
     // Local pad snapshot, forwarded to the host (Remote HID). Safe to call
     // every frame; reports are only sent when the state changes.
     void set_pad_state(const PadState& pad);
@@ -101,6 +111,14 @@ public:
 private:
     bool send_request(FILE* log, steamlink::UiState& state);
     bool send_media_packet(const steamlink::Bytes& packet);
+    // Builds a reliable control message, keeps it in the outgoing window and
+    // sends it. Returns false when the window is full or the send failed; the
+    // caller keeps the pending work for the next tick.
+    bool send_control_packet(steamlink::StreamControl id, const steamlink::Bytes& body, FILE* log);
+    // Resends the oldest unacknowledged control packet after the timeout and
+    // rebuilds the media connection when the host stops confirming anything.
+    void control_retransmit_tick(FILE* log, steamlink::UiState& state, std::uint64_t now);
+    void request_media_reconnect(FILE* log, const char* reason);
     bool start_media_receiver(FILE* log);
     void stop_media_receiver();
     int receive_media_packet(std::uint8_t* destination, std::size_t capacity);
@@ -198,7 +216,18 @@ private:
     std::uint64_t last_keep_alive_ = 0;
     std::uint64_t media_send_counter_ = 0;
     std::uint64_t media_recv_counter_ = 0;
-    std::uint16_t media_control_sequence_ = 2;
+    // Outgoing reliable-control window: the host consumes control messages in
+    // strict sequence order and answers with cumulative ACKs (type 7) and
+    // NACKs (type 8). Without the window a single lost datagram stalled the
+    // channel forever and the virtual controller died mid-session.
+    steamlink::ControlWindow control_window_;
+    std::uint64_t control_retransmit_last_us_ = 0;
+    std::uint64_t control_acks_received_ = 0;
+    std::uint64_t control_nacks_received_ = 0;
+    std::uint64_t control_retransmits_ = 0;
+    std::uint64_t control_reconnects_ = 0;
+    std::uint64_t control_last_reconnect_us_ = 0;
+    bool media_reconnect_requested_ = false;
     std::uint16_t media_data_sequence_ = 0;
     // Client -> host sequence for loss reports on the video data channel.
     std::uint16_t media_video_sequence_ = 0;
@@ -465,6 +494,12 @@ private:
     bool remote_hid_reports_active_ = false;
     unsigned remote_hid_device_index_ = 0;
     std::size_t remote_hid_report_length_ = 0;
+    // Reports only leave the console when the built report changed or the
+    // refresh expired: a real HID device is change-driven, and the reduced
+    // traffic keeps the reliable channel far from the host's window limit.
+    static constexpr std::uint64_t remote_hid_refresh_us = 100000ull; // 10 Hz
+    steamlink::Bytes remote_hid_last_report_;
+    std::uint64_t remote_hid_last_report_us_ = 0;
     unsigned sends_ = 0;
     unsigned media_sends_ = 0;
     unsigned media_replies_ = 0;

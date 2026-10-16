@@ -5,7 +5,7 @@ C++17 sobre OpenOrbis. Instala como `.pkg`, faz pareamento por PIN com o PC e
 transmite o jogo em **1920x1080 a 60 fps** com **decodificação de vídeo por
 hardware**, **áudio PCM 48 kHz estéreo** e **DualShock 4** por Remote HID.
 
-Versão atual: **1.0.35**.
+Versão atual: **1.0.36**.
 
 ## Requisitos
 
@@ -16,7 +16,7 @@ Versão atual: **1.0.35**.
 
 ## Instalação
 
-1. Baixe `SteamLinkPs4_1.0.35.pkg` na página de Releases.
+1. Baixe `SteamLinkPs4_1.0.36.pkg` na página de Releases.
 2. Instale o pacote pelo instalador de PKG do GoldHEN.
 3. Abra **Steam Link PS4** no menu do console.
 
@@ -121,7 +121,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` valida assinaturas e layout do PKG, compara byte a byte os
 módulos e assets extraídos e confirma o ícone. O resultado fica em
-`ps4/build/v1.0.35/video/`.
+`ps4/build/v1.0.36/video/`.
 
 Em Linux/WSL, a receita equivalente usa `make -C ps4 pkg` e `make -C ps4 verify`.
 
@@ -130,7 +130,7 @@ Em Linux/WSL, a receita equivalente usa `make -C ps4 pkg` e `make -C ps4 verify`
 O PKG interno mantém o **Content ID** exigido pelo PS4
 (`IV0000-STLQ00001_00-STEAMLINKPROBE00`), o que permite atualizar por cima da
 instalação existente. O arquivo publicado na release usa o nome do projeto e a
-versão: `SteamLinkPs4_1.0.35.pkg` (cópia byte a byte do PKG validado).
+versão: `SteamLinkPs4_1.0.36.pkg` (cópia byte a byte do PKG validado).
 
 ## Estrutura do repositório
 

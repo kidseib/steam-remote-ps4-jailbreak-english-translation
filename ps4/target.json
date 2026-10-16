@@ -1,6 +1,6 @@
 {
   "application": "Steam Link PS4",
-  "version": "1.0.35",
+  "version": "1.0.36",
   "model": "PS4 Slim",
   "firmware": "13.52",
   "goldhen": "v2.4b18.12",
@@ -20,6 +20,6 @@
   "package": {
     "content_id": "IV0000-STLQ00001_00-STEAMLINKPROBE00",
     "title_id": "STLQ00001",
-    "release_file": "SteamLinkPs4_1.0.35.pkg"
+    "release_file": "SteamLinkPs4_1.0.36.pkg"
   }
 }
