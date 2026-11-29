@@ -30,7 +30,7 @@ void NativeDiscovery::start(steamlink::UiState& state, std::uint64_t client_id) 
     net_test_running_=false; net_test_state_=steamlink::NetTestState::idle; net_test_ms_=0;
     state.searching=true; state.host_found=false; state.streaming_advertised=false;
     state.queries=0; state.diagnostic_result=-1; state.hostname.clear(); state.address.clear();
-    state.host_count=0; state.host_slot.clear();
+    state.host_count=0; state.host_slot.clear(); state.host_alias.clear();
     state.target="255.255.255.255";
     log_=std::fopen("/data/steamlink-discovery.log","w");
     if(!log_) { finish(state,1); return; }
@@ -185,10 +185,12 @@ void NativeDiscovery::publish(steamlink::UiState& state) {
     state.host_count=host_count_;
     state.host_slot=host_count_>1 ? std::to_string(selected_+1)+"/"+std::to_string(host_count_) : std::string();
     host_client_id_=host.client_id;
-    // The pairing store labels each discovered PC in the UI loop.
-    state.hosts.clear();
-    for(unsigned i=0;i<host_count_;++i)
-        state.hosts.push_back({hosts_[i].hostname,hosts_[i].address,hosts_[i].streaming,false});
+}
+
+steamlink::UiHostEntry NativeDiscovery::computer(unsigned index) const {
+    if(index>=host_count_) return {};
+    const auto& host=hosts_[index];
+    return {host.hostname,host.address,host.streaming,false,true,false,index,{}};
 }
 
 void NativeDiscovery::select_next(steamlink::UiState& state) {

@@ -25,6 +25,7 @@ public:
     // unauthorized). Every responder is kept, the client pairs/streams with
     // the selected one, and Square cycles the selection in the UI.
     unsigned host_count() const { return host_count_; }
+    steamlink::UiHostEntry computer(unsigned index) const;
     unsigned host_index() const { return selected_; }
     void select_next(steamlink::UiState& state);
     // Select a specific discovered host (computers page).

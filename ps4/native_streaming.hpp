@@ -4,6 +4,7 @@
 #include "steamlink/pairing.hpp"
 #include "steamlink/stream_session.hpp"
 #include "steamlink/ui.hpp"
+#include "steamlink/touchpad.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <string>
@@ -47,7 +48,7 @@ public:
     // goes back to the converter (the previous picture stays on screen).
     void drop_video_slot(unsigned slot);
     // Number of frames published by the video pipeline (heartbeat/debug).
-    std::uint64_t frames_published() const { return video_frame_serial_; }
+    std::uint64_t frames_published() const { return __atomic_load_n(&video_frame_serial_, __ATOMIC_RELAXED); }
     // Access units waiting for the decoder (overlay stats).
     unsigned video_queue_depth() const {
         return unsigned(__atomic_load_n(&video_au_write_, __ATOMIC_ACQUIRE) -
@@ -76,10 +77,11 @@ public:
     // Local pad snapshot, forwarded to the host (Remote HID). Safe to call
     // every frame; reports are only sent when the state changes.
     void set_pad_state(const PadState& pad);
-    void update_mouse(FILE* log, int dx, int dy, bool tap, bool enabled, std::uint64_t now);
+    void update_mouse(FILE* log, const steamlink::TouchpadMotion& motion, bool enabled, std::uint64_t now);
     const steamlink::StreamCursor& cursor() const { return cursor_; }
     // Overlay "Back to Steam": asserts Guide on the next few reports so the
     // host opens its Steam interface without a physical PS press.
+    void request_picture_recovery() { picture_recovery_requested_ = true; }
     void request_guide_pulse() { pad_guide_pulse_ = 3; }
     // Console user that owns the audio output port (sceAudioOutOpen).
     void set_audio_user(int user) { audio_user_ = user; }
@@ -127,6 +129,7 @@ private:
     static void* media_receiver_entry(void* context);
     void media_receiver_loop();
     void media_tick(FILE* log, steamlink::UiState& state);
+    void update_picture_recovery(FILE* log, steamlink::UiState& state, std::uint64_t now);
     void send_gamepad_messages(FILE* log, std::uint64_t now);
     void send_remote_hid_messages(FILE* log, std::uint64_t now);
     void queue_raw_video_fragment(std::uint8_t type, std::uint16_t fragment,
@@ -427,6 +430,10 @@ private:
     bool video_frame_pending_ = false;
     std::uint64_t video_frames_received_ = 0;
     std::uint64_t video_frame_serial_ = 0;
+    std::uint64_t last_picture_us_ = 0, video_started_us_ = 0;
+    std::uint64_t recovery_requested_us_ = 0;
+    unsigned picture_recoveries_ = 0, decoder_restarts_ = 0;
+    bool picture_recovery_requested_ = false, decoder_restarted_for_freeze_ = false;
     // Requested stream parameters (H.264 by default; Raw NV12 is the
     // documented fallback when the host or decoder rejects compressed video).
     // 1080p60 is the console's native mode; the decoder pool, display buffers
@@ -460,6 +467,8 @@ private:
     steamlink::StreamCursor cursor_{};
     bool small_cursor_ = false;
     int mouse_dx_ = 0, mouse_dy_ = 0;
+    int mouse_wheel_ = 0;
+    unsigned pending_mouse_button_ = 0;
     std::uint64_t mouse_last_send_us_ = 0;
     std::uint32_t host_activity_ = 0;
     volatile std::uint32_t pad_revision_ = 0;

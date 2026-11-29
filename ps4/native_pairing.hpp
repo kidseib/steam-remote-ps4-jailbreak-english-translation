@@ -20,6 +20,14 @@ public:
     std::string paired_hostname() const { return peers_.empty() ? std::string() : peers_.front().hostname; }
     bool matches_host(const std::string& address, const std::string& hostname) const;
     steamlink::Bytes persistent_key(const std::string& address, const std::string& hostname) const;
+    void list_computers(std::vector<steamlink::UiHostEntry>& computers) const;
+    std::string alias(const std::string& address, const std::string& hostname) const;
+    bool set_alias(const steamlink::UiHostEntry& host, std::string name, FILE* log);
+    bool toggle_favorite(const steamlink::UiHostEntry& host, FILE* log);
+    steamlink::PcPreferences preferences(const std::string& address, const std::string& hostname,
+                                           steamlink::PcPreferences defaults) const;
+    bool set_preferences(const steamlink::UiState& state, FILE* log);
+    void remember_host(const std::string& address, const std::string& hostname, FILE* log);
     std::uint64_t device_id() const { return identity_.device_id; }
     const std::string& device_serial() const { return identity_.serial; }
     // The pairing request id is reused for the streaming request (official
@@ -53,11 +61,14 @@ private:
         std::string address;
         std::string hostname;
         steamlink::Bytes key;
+        bool favorite = false, has_preferences = false;
+        steamlink::PcPreferences preferences;
+        std::string alias;
     };
     std::size_t find_peer(const std::string& address, const std::string& hostname) const;
     bool send_request(FILE* log, steamlink::UiState& state);
     void finish(steamlink::UiState& state, steamlink::PairStatus status, const std::string& detail);
-    void save_identity(FILE* log);
+    bool save_identity(FILE* log);
 
     FILE* log_ = nullptr;
     Identity identity_;

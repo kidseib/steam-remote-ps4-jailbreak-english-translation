@@ -474,8 +474,18 @@ Bytes stream_mouse_motion(int dx, int dy, const StreamCursor* absolute) {
     return payload;
 }
 
-Bytes stream_mouse_left_button() {
-    return {0x10, 0x01}; // button 1 = left
+Bytes stream_mouse_button(bool right) {
+    return {0x10, static_cast<std::uint8_t>(right ? 2 : 1)};
+}
+
+Bytes stream_mouse_wheel(int notches) {
+    if (!notches) return {};
+    const std::int64_t direction = notches > 0 ? -120 : 120;
+    Bytes payload;
+    append_field(payload, 2, static_cast<std::uint64_t>(direction));
+    const auto amount = static_cast<float>(notches);
+    append_float(payload, 3, amount < 0 ? -amount : amount);
+    return payload;
 }
 
 Bytes stream_encrypted_control_packet(std::uint8_t connection_id,

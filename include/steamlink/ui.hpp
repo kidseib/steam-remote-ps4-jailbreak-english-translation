@@ -28,12 +28,12 @@ enum class UiPage {
     computers,   // discovery animation and the list of Steam PCs
     pairing,     // big PIN, instructions and pairing state
     settings,    // computer / streaming / audio cards + rows
-    presets,     // Standard / Enhanced 1080p / Enhanced 4K cards
+    presets,     // 720p and 1080p quality profiles
     advanced,    // read-only list of the real streaming parameters
     help,        // connection and controller help
     connecting,  // "Connecting to your computer..." with real stages
     streaming,   // live video (plus the local overlay)
-    message,     // friendly notice (unavailable preset, stream ended, ...)
+    message,     // friendly notice
 };
 class UiNavigationRepeat {
 public:
@@ -55,23 +55,53 @@ enum class UiAction {
     play,          // start the streaming session
     play_cancel,
     host_next,     // cycle the discovered host (Square)
+    host_favorite,
+    host_rename,
     host_select,   // pick the focused host in the computers page
     stream_end,    // overlay: leave the session locally
+    recover_picture,
     guide_pulse,   // overlay: open the Steam interface on the PC
     net_test,      // measure the LAN round trip to the selected host
     big_picture_toggle,
     touchpad_mouse_cycle,
+    touchpad_slower,
+    touchpad_faster,
+    video_preset_changed,
     cursor_size_toggle,
     audio_toggle,  // enable/disable the Raw PCM audio negotiation
 };
 enum class PairStatus { idle, waiting, in_progress, success, failed, timeout };
 enum class NetTestState { idle, running, good, limited, bad };
 
+enum class VideoPreset : unsigned { wifi_720p, full_1080p, wifi_1080p };
+
+struct VideoProfile {
+    const char* name;
+    unsigned width, height, bitrate_kbps;
+};
+
+constexpr VideoProfile video_profile(VideoPreset preset) {
+    switch (preset) {
+    case VideoPreset::wifi_720p: return {"720p Wi-Fi", 1280, 720, 8000};
+    case VideoPreset::wifi_1080p: return {"1080p Wi-Fi", 1920, 1080, 15000};
+    default: return {"1080p Full", 1920, 1080, 30000};
+    }
+}
+
+struct PcPreferences {
+    bool start_in_big_picture = true, small_cursor = false;
+    unsigned touchpad_mouse = 45;
+    VideoPreset video_preset = VideoPreset::full_1080p;
+};
+
 struct UiHostEntry {
     std::string hostname;
     std::string address;
     bool streaming = false;
     bool paired = false;
+    bool online = true, favorite = false;
+    unsigned discovery_index = 0;
+    std::string alias = {};
 };
 struct UiState {
     UiPage page = UiPage::home;
@@ -90,11 +120,10 @@ struct UiState {
     std::string address;
     unsigned host_count = 0;
     unsigned selected_host = 0;
-    std::string host_slot;
+    std::string host_slot, host_alias;
     std::string target = "255.255.255.255";
     std::uint16_t host_port = 0;
-    // Every discovered host, in selection order (the computers page lists all
-    // of them; hostname/address above always describe the selected one).
+    // Computers page entries, including saved PCs absent from discovery.
     std::vector<UiHostEntry> hosts;
     // Pairing (NativePairing).
     std::string pin;
@@ -111,10 +140,15 @@ struct UiState {
     unsigned input_latency_ms = 0;
     unsigned present_latency_ms = 0;
     unsigned video_queue = 0;
+    unsigned video_width = 0, video_height = 0;
+    std::uint64_t picture_age_ms = 0;
+    std::uint64_t video_gaps = 0, media_queue_drops = 0;
+    unsigned picture_recoveries = 0, decoder_restarts = 0;
     // Audio status and settings.
     bool audio_enabled = true;
+    VideoPreset video_preset = VideoPreset::full_1080p;
     bool start_in_big_picture = true;
-    unsigned touchpad_mouse = 1; // Off, Low, Normal
+    unsigned touchpad_mouse = 45; // Percent, zero disables mouse gestures
     bool small_cursor = false;
     bool audio_active = false;
     unsigned audio_fifo_ms = 0;

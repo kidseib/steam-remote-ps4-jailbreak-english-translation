@@ -179,6 +179,10 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     }
     persistent_key_ = persistent_key;
     small_cursor_ = state.small_cursor;
+    const auto profile = steamlink::video_profile(state.video_preset);
+    requested_video_width_ = profile.width;
+    requested_video_height_ = profile.height;
+    requested_video_bitrate_ = profile.bitrate_kbps;
     host_ = host;
     port_ = port ? port : steamlink::discovery_port;
     rng_ = steamlink::Rng(seed);
@@ -266,7 +270,11 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     display_ready_slot_ = slot_count_invalid;
     display_shown_slot_ = slot_count_invalid;
     video_present_skipped_ = 0;
-    video_frame_serial_ = 0;
+    picture_recoveries_ = decoder_restarts_ = 0;
+    __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
+    video_started_us_ = recovery_requested_us_ = 0;
+    picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     video_au_submitted_ = video_au_decoded_ = video_au_dropped_ = 0;
     video_decode_errors_ = video_decode_ready_ = 0;
     video_au_write_ = video_au_read_ = 0;
@@ -586,7 +594,10 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     display_ready_slot_ = slot_count_invalid;
     display_shown_slot_ = slot_count_invalid;
     video_present_skipped_ = 0;
-    video_frame_serial_ = 0;
+    __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
+    video_started_us_ = recovery_requested_us_ = 0;
+    picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     video_au_submitted_ = video_au_decoded_ = video_au_dropped_ = 0;
     video_decode_errors_ = video_decode_ready_ = 0;
     video_au_write_ = video_au_read_ = 0;
@@ -778,10 +789,10 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                         media_config_sent_ = send_control_packet(
                             steamlink::StreamControl::negotiation_set_config, body, log);
                         if (log) std::fprintf(log,
-                            "media NegotiationInit=%zuB SetConfig sent=%d video=codec%u %ux%u@%u audio=codec%u\n",
+                            "media NegotiationInit=%zuB SetConfig sent=%d video=codec%u %ux%u@%u %ukbps audio=codec%u\n",
                             decrypted.size(), media_config_sent_ ? 1 : 0,
                             requested_video_codec_, requested_video_width_, requested_video_height_,
-                            requested_video_fps_, audio_requested_codec_);
+                            requested_video_fps_, requested_video_bitrate_, audio_requested_codec_);
                     }
                 } else if (id == steamlink::StreamControl::negotiation_set_config &&
                            media_config_sent_ && !media_negotiation_complete_) {
@@ -792,7 +803,16 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                         media_negotiation_complete_ ? 1 : 0);
                 } else if (id == steamlink::StreamControl::start_video_data) {
                     steamlink::StreamVideoStart video;
-                    if (steamlink::stream_parse_video_start(decrypted, video)) {
+                    if (steamlink::stream_parse_video_start(decrypted, video) &&
+                        video.width <= unsigned(steamlink::ui_width) &&
+                        video.height <= unsigned(steamlink::ui_height) &&
+                        !(video.width % 2) && !(video.height % 2)) {
+                        // The host can restart video, including at a different resolution.
+                        stop_video_decoder();
+                        __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
+                        video_started_us_ = now;
+                        recovery_requested_us_ = 0;
+                        decoder_restarted_for_freeze_ = false;
                         video_channel_ = video.channel;
                         video_codec_ = video.codec;
                         video_width_ = video.width;
@@ -1031,6 +1051,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         if (send_control_packet(steamlink::StreamControl::keep_alive, {}, log))
             last_keep_alive_ = now;
     }
+    update_picture_recovery(log, state, now);
     if (media_negotiation_complete_ && video_codec_ == 4 &&
         __atomic_exchange_n(&video_host_notify_, false, __ATOMIC_ACQ_REL)) {
         // The decoder lost frames (overflow, fragment gap or failed decode).
@@ -1062,10 +1083,10 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     }
     // Low-latency presentation: the video thread decodes and converts the
     // newest complete frame; here only the on-screen detail text is updated.
-    if (video_frame_serial_)
+    if (frames_published())
         state.stream_detail = (video_codec_ == 4 ? "H.264 video " : "Raw NV12 video ") +
             std::to_string(video_width_) + "x" + std::to_string(video_height_) +
-            " - frame " + std::to_string(video_frame_serial_);
+            " - frame " + std::to_string(frames_published());
     else if (video_channel_)
         state.stream_detail = "Video started: codec " + std::to_string(video_codec_) + " - waiting for a frame";
     else if (media_negotiation_complete_)
@@ -1257,10 +1278,10 @@ void NativeStreaming::finish_raw_video_message(FILE* log) {
     } else {
         ++video_present_skipped_;
     }
-    if (log && (video_frame_serial_ <= 3 || video_frame_serial_ % 30 == 0))
+    if (log && (frames_published() <= 3 || frames_published() % 30 == 0))
         std::fprintf(log,
             "video frame ready=%llu raw=%zuB message=%zuB prefix=%zuB fragments=%u\n",
-            static_cast<unsigned long long>(video_frame_serial_), raw_video_.size(),
+            static_cast<unsigned long long>(frames_published()), raw_video_.size(),
             message_size, prefix_size, unsigned(video_message_fragments_ + 1));
     raw_video_message_.clear();
 }
@@ -1692,7 +1713,8 @@ unsigned NativeStreaming::acquire_display_slot() {
 }
 
 void NativeStreaming::publish_display_slot(unsigned slot) {
-    ++video_frame_serial_;
+    __atomic_store_n(&last_picture_us_, sceKernelGetProcessTime(), __ATOMIC_RELAXED);
+    __atomic_add_fetch(&video_frame_serial_, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&display_slot_state_[slot], slot_ready, __ATOMIC_RELEASE);
     // The newest frame always wins: a previously ready buffer that main has
     // not picked up yet is released back to the video thread.
@@ -1745,14 +1767,17 @@ void NativeStreaming::drop_video_slot(unsigned slot) {
     __atomic_store_n(&display_slot_state_[slot], slot_free, __ATOMIC_RELEASE);
 }
 
-void NativeStreaming::update_mouse(FILE* log, int dx, int dy, bool tap, bool enabled,
+void NativeStreaming::update_mouse(FILE* log, const steamlink::TouchpadMotion& motion, bool enabled,
                                   std::uint64_t now) {
     if (!enabled || !media_negotiation_complete_ || !video_channel_ || video_stop_us_ || host_activity_ == 4) {
-        mouse_dx_ = mouse_dy_ = 0;
+        mouse_dx_ = mouse_dy_ = mouse_wheel_ = 0;
+        pending_mouse_button_ = 0;
         return;
     }
-    mouse_dx_ = std::clamp(mouse_dx_ + dx, -256, 256);
-    mouse_dy_ = std::clamp(mouse_dy_ + dy, -256, 256);
+    mouse_dx_ = std::clamp(mouse_dx_ + motion.dx, -256, 256);
+    mouse_dy_ = std::clamp(mouse_dy_ + motion.dy, -256, 256);
+    mouse_wheel_ = std::clamp(mouse_wheel_ + motion.wheel, -12, 12);
+    if (motion.tap || motion.right_click) pending_mouse_button_ = motion.right_click ? 2 : 1;
     // Leave room for gamepad reports and control traffic.
     if (control_window_.capacity() - control_window_.in_flight() < 4) return;
     if ((mouse_dx_ || mouse_dy_) && now - mouse_last_send_us_ >= 16000) {
@@ -1772,10 +1797,18 @@ void NativeStreaming::update_mouse(FILE* log, int dx, int dy, bool tap, bool ena
             cursor_ = next;
         }
     }
-    if (tap) {
-        const auto click = steamlink::stream_mouse_left_button();
+    if (pending_mouse_button_) {
+        const auto click = steamlink::stream_mouse_button(pending_mouse_button_ == 2);
         send_control_packet(steamlink::StreamControl::mouse_down, click, log);
         send_control_packet(steamlink::StreamControl::mouse_up, click, log);
+        pending_mouse_button_ = 0;
+    } else if (mouse_wheel_ && now - mouse_last_send_us_ >= 16000) {
+        const auto sequence = control_window_.next_sequence();
+        send_control_packet(steamlink::StreamControl::mouse_wheel, steamlink::stream_mouse_wheel(mouse_wheel_), log);
+        if (control_window_.next_sequence() != sequence) {
+            mouse_wheel_ = 0;
+            mouse_last_send_us_ = now;
+        }
     }
 }
 
@@ -1981,7 +2014,7 @@ void NativeStreaming::video_thread_loop() {
                     static_cast<const std::uint8_t*>(output.frameBuffer) :
                     static_cast<const std::uint8_t*>(video_frame_buffers_[video_frame_buffer_index_]);
                 if (video_dump_enabled_ && video_dump_count_ < 3 &&
-                    video_frame_serial_ % 150 == 0) {
+                    frames_published() % 150 == 0) {
                     const unsigned index = video_dump_count_;
                     ++video_dump_count_;
                     char path[128];
@@ -2004,7 +2037,7 @@ void NativeStreaming::video_thread_loop() {
                         std::fclose(file);
                         if (log_) std::fprintf(log_,
                             "video dump %u serial=%llu au=%zuB pitch=%u height=%u format=%u fb=%p fbSize=%llu bytes=%zu\n",
-                            index, static_cast<unsigned long long>(video_frame_serial_), au_size,
+                            index, static_cast<unsigned long long>(frames_published()), au_size,
                             pitch, aligned_height, unsigned(output.frameFormat), decoded,
                             static_cast<unsigned long long>(output.frameBufferSize), copy_size);
                     }
@@ -2072,10 +2105,10 @@ void NativeStreaming::video_thread_loop() {
                         static_cast<unsigned long long>(video_resyncs_),
                         static_cast<unsigned long long>(video_decode_errors_),
                         static_cast<unsigned long long>(video_keyframes_));
-                if (log_ && (video_frame_serial_ <= 3 || video_frame_serial_ % 120 == 0))
+                if (log_ && (frames_published() <= 3 || frames_published() % 120 == 0))
                     std::fprintf(log_,
                         "video frame ready=%llu decoded=%llu au=%zu size=%ux%u pitch=%u format=%u key=%u\n",
-                        static_cast<unsigned long long>(video_frame_serial_),
+                        static_cast<unsigned long long>(frames_published()),
                         static_cast<unsigned long long>(video_au_decoded_), au_size,
                         unsigned(output.frameWidth), unsigned(output.frameHeight), pitch,
                         unsigned(output.frameFormat), keyframe ? 1 : 0);
@@ -2577,7 +2610,53 @@ bool NativeStreaming::start_video_decoder(FILE* log) {
     const auto priority_result = video_thread_running_ ? scePthreadSetprio(video_thread_, 700) : -1;
     if (log) std::fprintf(log, "video decoder thread create=%d affinity=%d priority=%d\n",
         thread, attr_affinity, priority_result);
+    if (!video_thread_running_) {
+        stop_video_decoder();
+        return false;
+    }
     return true;
+}
+
+void NativeStreaming::update_picture_recovery(FILE* log, steamlink::UiState& state, std::uint64_t now) {
+    const auto picture = __atomic_load_n(&last_picture_us_, __ATOMIC_RELAXED);
+    const auto last_progress = picture ? picture : video_started_us_;
+    const auto age = last_progress && now >= last_progress ? now - last_progress : 0;
+    state.picture_age_ms = age / 1000;
+    state.video_gaps = video_packet_gaps_;
+    state.media_queue_drops = __atomic_load_n(&media_queue_drops_, __ATOMIC_RELAXED);
+    state.video_width = video_width_;
+    state.video_height = video_height_;
+    state.picture_recoveries = picture_recoveries_;
+    state.decoder_restarts = decoder_restarts_;
+
+    const bool manual = picture_recovery_requested_;
+    picture_recovery_requested_ = false;
+    if (!media_negotiation_complete_ || video_codec_ != 4 || video_stop_us_ || !last_progress)
+        return;
+    if (recovery_requested_us_ && picture > recovery_requested_us_) {
+        recovery_requested_us_ = 0;
+        decoder_restarted_for_freeze_ = false;
+    }
+    // A socket outage has its own reconnect path. Only restart the decoder
+    // automatically while packets from the host are still arriving.
+    if (!manual && (!media_last_rx_us_ || (now >= media_last_rx_us_ && now - media_last_rx_us_ > 1000000))) return;
+    if (!recovery_requested_us_ && (manual || age >= 2000000)) {
+        recovery_requested_us_ = now;
+        ++picture_recoveries_;
+        __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
+        if (log) std::fprintf(log, "picture recovery: requesting a fresh frame (manual=%d)\n", manual);
+    } else if (recovery_requested_us_ && now - recovery_requested_us_ >= 2000000 &&
+               (!decoder_restarted_for_freeze_ || manual)) {
+        recovery_requested_us_ = now;
+        decoder_restarted_for_freeze_ = true;
+        ++decoder_restarts_;
+        if (log) std::fprintf(log, "picture recovery: restarting video decoder\n");
+        stop_video_decoder();
+        start_video_decoder(log);
+        __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
+    }
 }
 
 void NativeStreaming::stop_video_decoder() {
@@ -2938,6 +3017,8 @@ void NativeStreaming::stop(bool drain_audio) {
     cursor_ = {};
     mouse_dx_ = mouse_dy_ = 0;
     mouse_last_send_us_ = 0;
+    mouse_wheel_ = 0;
+    pending_mouse_button_ = 0;
     host_activity_ = 0;
     // Best-effort gamepad detach while the media socket is still open so the
     // host tears the virtual controller down immediately.
@@ -2989,7 +3070,10 @@ void NativeStreaming::stop(bool drain_audio) {
     video_scale_x_.clear(); video_scale_y_.clear(); raw_video_offset_ = 0;
     raw_video_synced_ = true; video_packet_gaps_ = 0;
     video_message_active_ = false; video_frame_pending_ = false; video_frames_received_ = 0;
-    video_frame_serial_ = 0;
+    __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
+    video_started_us_ = recovery_requested_us_ = 0;
+    picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     display_ready_slot_ = slot_count_invalid;
     display_shown_slot_ = slot_count_invalid;
     video_au_write_ = video_au_read_ = 0;

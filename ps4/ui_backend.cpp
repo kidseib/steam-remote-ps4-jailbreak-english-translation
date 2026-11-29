@@ -351,6 +351,11 @@ std::uint32_t Ps4Controller::poll(bool& connected, steamlink::StreamPadState* sn
             if(touch && data.touch.fingers) {
                 const auto& finger=data.touch.touch[0];
                 *touch={true,finger.finger,finger.x,finger.y,data.touch.fingers>1};
+                if(touch->multiple) {
+                    const auto& second=data.touch.touch[1];
+                    touch->x=(touch->x+second.x)/2;
+                    touch->y=(touch->y+second.y)/2;
+                }
             }
             if(snapshot) {
                 snapshot->buttons=buttons;

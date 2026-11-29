@@ -86,6 +86,10 @@ int main() {
     auto desktop_settings=state;
     desktop_settings.start_in_big_picture=false;
     check(!steamlink::ui_state_equal(state,desktop_settings),"startup mode redraws settings");
+    state.focus=7;
+    check(steamlink::ui_input(state,left)==steamlink::UiAction::touchpad_slower &&
+          steamlink::ui_input(state,right)==steamlink::UiAction::touchpad_faster,
+        "left and right tune touchpad sensitivity");
     // Settings: cards open the computers/presets pages, audio toggles, rows act.
     state.focus=0;
     steamlink::ui_input(state,cross);
@@ -109,20 +113,17 @@ int main() {
     state.focus=5;
     steamlink::ui_input(state,cross);
     check(state.page==steamlink::UiPage::help,"help row opens help");
-    // Presets: unavailable cards explain themselves, the active one confirms,
-    // Personalizar opens the advanced page and the last row runs the test.
-    state.page=steamlink::UiPage::presets; state.focus=0;
-    steamlink::ui_input(state,cross);
-    check(state.page==steamlink::UiPage::message && !state.message_title.empty(),
-        "Padrao preset explains it is unavailable");
-    state.page=steamlink::UiPage::presets; state.focus=1;
-    steamlink::ui_input(state,cross);
-    check(state.page==steamlink::UiPage::message,"active preset confirms the profile");
-    steamlink::ui_input(state,cross);
-    check(state.page==steamlink::UiPage::home,"message page returns home");
-    state.page=steamlink::UiPage::presets; state.focus=2;
-    steamlink::ui_input(state,cross);
-    check(state.page==steamlink::UiPage::message,"4K preset explains the limit");
+    // Each preset is selectable and affects the next stream.
+    state.page=steamlink::UiPage::presets;
+    for (unsigned i=0;i<3;++i) {
+        state.focus=i;
+        check(steamlink::ui_input(state,cross)==steamlink::UiAction::video_preset_changed &&
+              unsigned(state.video_preset)==i && state.page==steamlink::UiPage::presets,
+              "preset selection applies without leaving the page");
+    }
+    check(steamlink::video_profile(steamlink::VideoPreset::wifi_720p).height==720 &&
+          steamlink::video_profile(steamlink::VideoPreset::wifi_1080p).bitrate_kbps==15000,
+          "Wi-Fi presets request their own resolution and bitrate");
     state.page=steamlink::UiPage::presets; state.focus=3;
     steamlink::ui_input(state,cross);
     check(state.page==steamlink::UiPage::advanced,"Personalizar opens advanced");
@@ -139,9 +140,9 @@ int main() {
     state=ready_state();
     state.page=steamlink::UiPage::computers;
     state.host_count=2; state.selected_host=0; state.focus=1;
-    state.hosts={{"DESKTOP-A","192.168.0.20",true,true},{"DESKTOP-B","192.168.0.21",true,false}};
+    state.hosts={{"DESKTOP-A","192.168.0.20",true,true,true,false,0,{}},{"DESKTOP-B","192.168.0.21",true,false,true,false,1,{}}};
     check(steamlink::ui_input(state,cross)==steamlink::UiAction::host_select &&
-          state.selected_host==1 && state.page==steamlink::UiPage::home,
+          state.focus==1 && state.page==steamlink::UiPage::computers,
         "cross selects the focused computer");
     state.page=steamlink::UiPage::computers; state.focus=2;
     check(steamlink::ui_input(state,cross)==steamlink::UiAction::net_test,
@@ -155,7 +156,13 @@ int main() {
     steamlink::ui_input(state,left);
     check(state.focus==0,"left switches back to the cards");
     // No hosts: the page offers a real rescan and the discovery animation.
-    state.host_count=0; state.host_found=false; state.searching=true; state.focus=0;
+    state.hosts={{"LAPTOP","192.168.0.25",false,true,false,false,0,"ROG Ally"}};
+    state.searching=true;
+    check(steamlink::ui_input(state,square)==steamlink::UiAction::host_favorite &&
+          steamlink::ui_input(state,touchpad)==steamlink::UiAction::host_rename,
+        "saved offline PCs can be favorited or renamed during discovery");
+    state.hosts.clear();
+    state.host_count=0; state.host_found=false; state.focus=0;
     check(steamlink::ui_input(state,cross)==steamlink::UiAction::none,
         "searching page does not restart discovery twice");
     check(steamlink::ui_input(state,triangle)==steamlink::UiAction::rescan &&
@@ -259,6 +266,12 @@ int main() {
     std::vector<std::uint32_t> video(count,0xffffffffu);
     state.page=steamlink::UiPage::streaming;
     state.stream_overlay=true;
+    state.overlay_focus=2;
+    state.picture_age_ms=3000;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::recover_picture && state.stream_overlay,
+        "recover picture keeps the overlay open");
+    check(steamlink::ui_render(guarded.data()+1,count,a,state),
+        "the overlay renders with no live video frame");
     steamlink::ui_render_overlay(video.data(),count,a,state);
     check(video[0]==0xff7f7f7fu,"overlay dims the live picture by half");
     check(video[std::size_t(steamlink::ui_scale_y(250))*steamlink::ui_width+

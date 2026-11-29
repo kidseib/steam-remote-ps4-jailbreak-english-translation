@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <orbis/libkernel.h>
+#include <orbis/ImeDialog.h>
+#include <orbis/Sysmodule.h>
 #include "ui_backend.hpp"
 #include "native_discovery.hpp"
 #include "native_pairing.hpp"
@@ -53,24 +56,36 @@ void load_options(steamlink::UiState& state) {
     char line[64];
     while(std::fgets(line,sizeof(line),file)) {
         line[std::strcspn(line,"\r\n")]='\0';
-        if(std::strcmp(line,"audio=0")==0) state.audio_enabled=false;
+        if(std::strcmp(line,"video_preset=0")==0) state.video_preset=steamlink::VideoPreset::wifi_720p;
+        else if(std::strcmp(line,"video_preset=1")==0) state.video_preset=steamlink::VideoPreset::full_1080p;
+        else if(std::strcmp(line,"video_preset=2")==0) state.video_preset=steamlink::VideoPreset::wifi_1080p;
+        else if(std::strcmp(line,"audio=0")==0) state.audio_enabled=false;
         else if(std::strcmp(line,"audio=1")==0) state.audio_enabled=true;
         else if(std::strcmp(line,"big_picture=0")==0) state.start_in_big_picture=false;
         else if(std::strcmp(line,"big_picture=1")==0) state.start_in_big_picture=true;
         else if(std::strcmp(line,"touchpad_mouse=0")==0) state.touchpad_mouse=0;
-        else if(std::strcmp(line,"touchpad_mouse=1")==0) state.touchpad_mouse=1;
-        else if(std::strcmp(line,"touchpad_mouse=2")==0) state.touchpad_mouse=2;
-        else if(std::strcmp(line,"small_cursor=0")==0) state.small_cursor=false;
+        else if(std::strcmp(line,"touchpad_mouse=1")==0) state.touchpad_mouse=45;
+        else if(std::strcmp(line,"touchpad_mouse=2")==0) state.touchpad_mouse=85;
+        else if(std::strncmp(line,"touchpad_sensitivity=",21)==0) {
+            char* end=nullptr;
+            const auto value=std::strtoul(line+21,&end,10);
+            if(end!=line+21 && *end=='\0' && value<=150) state.touchpad_mouse=unsigned(value);
+        } else if(std::strcmp(line,"small_cursor=0")==0) state.small_cursor=false;
         else if(std::strcmp(line,"small_cursor=1")==0) state.small_cursor=true;
     }
     std::fclose(file);
 }
 
-bool save_options(const steamlink::UiState& state) {
+steamlink::PcPreferences current_preferences(const steamlink::UiState& state) {
+    return {state.start_in_big_picture,state.small_cursor,state.touchpad_mouse,state.video_preset};
+}
+
+bool save_options(bool audio_enabled, const steamlink::PcPreferences& settings) {
     FILE* file=std::fopen(options_temp_path,"w");
     if(!file) return false;
-    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\ntouchpad_mouse=%u\nsmall_cursor=%d\n",
-        state.audio_enabled?1:0,state.start_in_big_picture?1:0,state.touchpad_mouse,state.small_cursor?1:0)>=0;
+    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\ntouchpad_sensitivity=%u\nsmall_cursor=%d\nvideo_preset=%u\n",
+        audio_enabled?1:0,settings.start_in_big_picture?1:0,settings.touchpad_mouse,settings.small_cursor?1:0,
+        unsigned(settings.video_preset))>=0;
     const bool closed=std::fclose(file)==0;
     if(written && closed && std::rename(options_temp_path,options_path)==0) return true;
     std::remove(options_temp_path);
@@ -98,6 +113,35 @@ int main() {
     }
     pairing.load_identity(log,sceKernelGetProcessTime());
     load_options(state);
+    auto defaults=current_preferences(state);
+    std::string profile_address, profile_hostname;
+    const auto apply_pc_preferences=[&]() {
+        profile_address=state.address;
+        profile_hostname=state.hostname;
+        const auto settings=pairing.preferences(state.address,state.hostname,defaults);
+        state.start_in_big_picture=settings.start_in_big_picture;
+        state.small_cursor=settings.small_cursor;
+        state.touchpad_mouse=settings.touchpad_mouse;
+        state.video_preset=settings.video_preset;
+        state.host_alias=pairing.alias(state.address,state.hostname);
+    };
+    const auto save_pc_preferences=[&]() {
+        if(pairing.matches_host(state.address,state.hostname)) {
+            if(pairing.set_preferences(state,log)) return;
+        } else {
+            const auto settings=current_preferences(state);
+            if(save_options(state.audio_enabled,settings)) { defaults=settings; return; }
+        }
+        apply_pc_preferences();
+        notify("SteamLink: Could not save settings.");
+    };
+    const auto refresh_computers=[&]() {
+        state.hosts.clear();
+        for(unsigned i=0;i<discovery.host_count();++i)
+            state.hosts.push_back(discovery.computer(i));
+        pairing.list_computers(state.hosts);
+    };
+    refresh_computers();
     // The audio port belongs to the signed-in console user and follows the
     // settings toggle (Raw PCM codec 1 or audio disabled).
     streaming.set_audio_user(controller.user_id());
@@ -134,6 +178,7 @@ int main() {
     };
     std::string session_address, session_hostname;
     const auto start_session=[&]() {
+        apply_pc_preferences();
         state.session_ready=false;
         state.video_started=false;
         state.stream_detail.clear();
@@ -179,6 +224,13 @@ int main() {
     std::uint64_t quit_chord_start=0;
     steamlink::TouchpadMouse touchpad;
     steamlink::UiNavigationRepeat navigation;
+    bool recovery_screen = false;
+    bool renaming = false, ime_owned = false;
+    steamlink::UiHostEntry rename_host;
+    constexpr unsigned name_length = 24;
+    wchar_t rename_text[name_length+1]{};
+    std::uint64_t computer_refresh_at = 0;
+    std::uint64_t recovery_screen_refresh_us = 0;
     for(;;) {
         // The console asked the application to quit: leave the loop so the
         // ordered shutdown below runs and main() returns 0.
@@ -200,12 +252,33 @@ int main() {
         } else {
             streaming.set_pad_state(pad_state);
         }
-        const auto action=steamlink::ui_input(state,pressed);
+        auto action=steamlink::UiAction::none;
+        if(renaming) {
+            if(sceImeDialogGetStatus()==ORBIS_DIALOG_STATUS_STOPPED) {
+                OrbisDialogResult result{};
+                if(sceImeDialogGetResult(&result)==0 && result.endstatus==ORBIS_DIALOG_OK) {
+                    std::string alias;
+                    for(unsigned i=0;i<name_length && rename_text[i];++i) {
+                        const auto ch=rename_text[i];
+                        if(ch>=L' ' && ch<=L'~') alias.push_back(static_cast<char>(ch));
+                    }
+                    while(!alias.empty() && alias.back()==' ') alias.pop_back();
+                    if(!pairing.set_alias(rename_host,alias,log))
+                        notify("SteamLink: Could not save PC name.");
+                    state.host_alias=pairing.alias(state.address,state.hostname);
+                    refresh_computers();
+                }
+                sceImeDialogTerm();
+                renaming=false;
+            }
+        } else {
+            action=steamlink::ui_input(state,pressed);
+        }
         const bool mouse_enabled=state.page==steamlink::UiPage::streaming &&
             !state.stream_overlay && state.touchpad_mouse!=0;
         const auto motion=touchpad.update(contact,input_now,mouse_enabled,
-            (pad_state.buttons&0x100000u)!=0,state.touchpad_mouse==1?45:85);
-        streaming.update_mouse(log,motion.dx,motion.dy,motion.tap,mouse_enabled,input_now);
+            (pad_state.buttons&0x100000u)!=0,int(state.touchpad_mouse));
+        streaming.update_mouse(log,motion,mouse_enabled,input_now);
         switch(action) {
         case steamlink::UiAction::rescan:
             restart_discovery();
@@ -219,33 +292,86 @@ int main() {
                 discovery.host_index()+1,discovery.host_count(),state.hostname.c_str(),
                 state.address.c_str(),state.paired?1:0);
             break;
-        case steamlink::UiAction::host_select:
-            discovery.select_host(state.selected_host,state);
+        case steamlink::UiAction::host_select: {
+            if(state.focus>=state.hosts.size()) break;
+            const auto& host=state.hosts[state.focus];
+            if(!host.online) {
+                notify("SteamLink: PC offline. Start Steam and rescan.");
+                break;
+            }
+            discovery.select_host(host.discovery_index,state);
             state.paired=pairing.matches_host(state.address,state.hostname);
-            if(log) std::fprintf(log,"UI host selected=%u/%u host=%s address=%s paired=%d\n",
-                discovery.host_index()+1,discovery.host_count(),state.hostname.c_str(),
-                state.address.c_str(),state.paired?1:0);
+            apply_pc_preferences();
+            state.page=steamlink::UiPage::home;
+            state.focus=0;
             break;
+        }
+        case steamlink::UiAction::host_favorite: {
+            if(state.focus>=state.hosts.size()) break;
+            const auto host=state.hosts[state.focus];
+            if(!pairing.toggle_favorite(host,log)) notify("SteamLink: Could not save favorite.");
+            refresh_computers();
+            for(unsigned i=0;i<state.hosts.size();++i)
+                if(state.hosts[i].address==host.address && state.hosts[i].hostname==host.hostname) {
+                    state.focus=i;
+                    break;
+                }
+            break;
+        }
+        case steamlink::UiAction::host_rename: {
+            if(state.focus>=state.hosts.size()) break;
+            rename_host=state.hosts[state.focus];
+            const auto module=ORBIS_SYSMODULE_IME_DIALOG;
+            if(sceSysmoduleIsLoaded(module)!=0) ime_owned=sceSysmoduleLoadModule(module)==0;
+            const auto name=rename_host.alias.empty()?rename_host.hostname:rename_host.alias;
+            std::fill_n(rename_text,name_length+1,L'\0');
+            for(unsigned i=0;i<name_length && i<name.size();++i)
+                rename_text[i]=static_cast<unsigned char>(name[i]);
+            OrbisImeDialogSetting settings{};
+            settings.userId=controller.foreground_user_id()>=0?controller.foreground_user_id():controller.user_id();
+            settings.type=ORBIS_TYPE_BASIC_LATIN;
+            settings.maxTextLength=name_length;
+            settings.inputTextBuffer=rename_text;
+            settings.horizontalAlignment=ORBIS_H_CENTER;
+            settings.verticalAlignment=ORBIS_V_CENTER;
+            settings.posx=960;
+            settings.posy=540;
+            settings.title=L"PC name";
+            renaming=(ime_owned || sceSysmoduleIsLoaded(module)==0) && sceImeDialogInit(&settings,nullptr)==0;
+            if(!renaming) notify("SteamLink: Could not open the keyboard.");
+            break;
+        }
         case steamlink::UiAction::net_test:
             discovery.start_network_test(state);
             if(log) std::fprintf(log,"UI network test requested host=%s\n",state.hostname.c_str());
             break;
         case steamlink::UiAction::big_picture_toggle:
             state.start_in_big_picture=!state.start_in_big_picture;
-            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            save_pc_preferences();
             break;
         case steamlink::UiAction::touchpad_mouse_cycle:
-            state.touchpad_mouse=(state.touchpad_mouse+1)%3;
-            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            state.touchpad_mouse=state.touchpad_mouse?0:45;
+            save_pc_preferences();
+            break;
+        case steamlink::UiAction::touchpad_slower:
+            state.touchpad_mouse=state.touchpad_mouse>10?state.touchpad_mouse-10:0;
+            save_pc_preferences();
+            break;
+        case steamlink::UiAction::touchpad_faster:
+            state.touchpad_mouse=state.touchpad_mouse<140?state.touchpad_mouse+10:150;
+            save_pc_preferences();
+            break;
+        case steamlink::UiAction::video_preset_changed:
+            save_pc_preferences();
             break;
         case steamlink::UiAction::cursor_size_toggle:
             state.small_cursor=!state.small_cursor;
-            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            save_pc_preferences();
             break;
         case steamlink::UiAction::audio_toggle:
             state.audio_enabled=!state.audio_enabled;
             streaming.set_audio_codec(state.audio_enabled?1u:0u);
-            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            if(!save_options(state.audio_enabled,defaults)) notify("SteamLink: Could not save settings.");
             notify(state.audio_enabled?"SteamLink: Audio enabled (48 kHz PCM).":"SteamLink: Audio disabled.");
             if(log) std::fprintf(log,"UI audio toggled enabled=%d\n",state.audio_enabled?1:0);
             break;
@@ -285,6 +411,9 @@ int main() {
             leave_session("Streaming ended.",false);
             if(log) std::fprintf(log,"UI streaming ended from the overlay\n");
             break;
+        case steamlink::UiAction::recover_picture:
+            streaming.request_picture_recovery();
+            break;
         case steamlink::UiAction::guide_pulse:
             streaming.request_guide_pulse();
             if(log) std::fprintf(log,"UI guide pulse requested (back to Steam)\n");
@@ -295,8 +424,15 @@ int main() {
         if(pressed && log) std::fprintf(log,"UI input=0x%x page=%d focus=%u overlay=%d\n",
             unsigned(pressed),int(state.page),state.focus,state.stream_overlay?1:0);
         discovery.tick(state);
-        for(auto& host:state.hosts)
-            host.paired=pairing.matches_host(host.address,host.hostname);
+        if(state.page!=steamlink::UiPage::streaming && state.page!=steamlink::UiPage::connecting &&
+           (state.address!=profile_address || state.hostname!=profile_hostname)) apply_pc_preferences();
+        if(state.page!=steamlink::UiPage::computers) computer_refresh_at=0;
+        if(state.page==steamlink::UiPage::computers && input_now>=computer_refresh_at) {
+            refresh_computers();
+            computer_refresh_at=input_now+125000;
+            const auto last=unsigned(state.hosts.size())+(state.hosts.empty()?0u:1u);
+            if(state.focus>last) state.focus=last;
+        }
         state.paired=pairing.matches_host(state.address,state.hostname);
         pairing.tick(log,state);
         if(diagnostic_autoplay && !diagnostic_autoplay_started && state.paired && state.host_found) {
@@ -375,6 +511,7 @@ int main() {
         if(streaming.running()) {
             if(state.page==steamlink::UiPage::connecting && streaming.frames_published()>0) {
                 state.page=steamlink::UiPage::streaming;
+                pairing.remember_host(session_address,session_hostname,log);
                 if(diagnostic_overlay) {
                     state.stream_overlay=true;
                     state.overlay_focus=0;
@@ -413,6 +550,7 @@ int main() {
                     std::fprintf(log,"UI present submit rejected slot=%u count=%u\n",
                         video_slot,present_rejected);
             } else {
+                recovery_screen=false;
                 ++present_frames;
                 presented_now=true;
                 if(log && present_frames<=8)
@@ -427,6 +565,7 @@ int main() {
             streaming.release_video_slot(unsigned(done));
         if(!presented_now) {
             if(state.page!=steamlink::UiPage::streaming || !streaming.running()) {
+                recovery_screen=false;
                 // Menu pages: render only when the state changed. The last
                 // flipped buffer stays on screen untouched.
                 if(!rendered_once || !steamlink::ui_state_equal(rendered_state,state)) {
@@ -446,6 +585,18 @@ int main() {
                         if(ui_present_failures>=120)
                             idle_after_error(log,"SteamLink: Could not present the screen. See /data/steamlink-ui.log.");
                     }
+                } else {
+                    sceKernelUsleep(4000);
+                }
+            } else if((state.stream_overlay && state.picture_age_ms>=250) || recovery_screen) {
+                // Video may be frozen. Use the independent UI buffers so the
+                // overlay is usable even when no new video buffer arrives.
+                const bool redraw=!recovery_screen || rendered_state.stream_overlay!=state.stream_overlay
+                    || rendered_state.overlay_focus!=state.overlay_focus || (state.stream_overlay && input_now>=recovery_screen_refresh_us);
+                if(redraw && display.present(state)) {
+                    recovery_screen=true;
+                    rendered_state=state;
+                    recovery_screen_refresh_us=input_now+500000;
                 } else {
                     sceKernelUsleep(4000);
                 }
@@ -539,12 +690,14 @@ int main() {
     // physical run: if the log stops before "shutdown complete" the console
     // killed the process instead of asking for a clean exit.
     if(log) std::fprintf(log,"shutdown requested signal=%d frames=%u\n",terminate_signal,frame);
+    if(renaming) sceImeDialogTerm();
     streaming.stop(false);
     if(log) std::fprintf(log,"shutdown streaming complete\n");
     pairing.stop();
     discovery.shutdown();
     if(log) std::fprintf(log,"shutdown discovery complete\n");
     controller.shutdown();
+    if(ime_owned) sceSysmoduleUnloadModule(ORBIS_SYSMODULE_IME_DIALOG);
     if(log) std::fprintf(log,"shutdown controller complete\n");
     display.shutdown();
     if(log) {

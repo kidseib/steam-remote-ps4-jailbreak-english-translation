@@ -16,4 +16,4 @@ boot:
 verify:
 	OO_PS4_TOOLCHAIN="$(SDK)" node ../scripts/verify-ps4.mjs
 clean:
-	rm -rf build/v004 build/v1.0.41
+	rm -rf build/v004 build/v1.0.42

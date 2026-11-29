@@ -23,6 +23,7 @@ enum class StreamControl : std::uint32_t {
     start_video_data = 52,
     stop_video_data = 53,
     mouse_motion = 54,
+    mouse_wheel = 55,
     mouse_down = 56,
     mouse_up = 57,
     show_cursor = 63,
@@ -196,7 +197,8 @@ struct StreamCursor {
 bool stream_parse_cursor(const Bytes& payload, StreamCursor& cursor);
 bool stream_parse_activity(const Bytes& payload, std::uint32_t& activity);
 Bytes stream_mouse_motion(int dx, int dy, const StreamCursor* absolute = nullptr);
-Bytes stream_mouse_left_button();
+Bytes stream_mouse_button(bool right = false);
+Bytes stream_mouse_wheel(int notches);
 
 // Control ids after authentication carry the encrypted stream-frame envelope.
 Bytes stream_encrypted_control_packet(std::uint8_t connection_id,

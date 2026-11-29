@@ -44,7 +44,7 @@ for (const [source, name] of sources) {
 }
 const script = join(output, 'link.x');
 writeFileSync(script, stageOrbisLinkerScript(readFileSync(join(sdk, 'link.x'), 'utf8')));
-const libraries = config.boot ? ['-lc', '-lkernel'] : ['-lc++', '-lc++abi', '-lunwind', '-lc', '-lkernel', '-lSceNet', '-lSceSysmodule', '-lSceVideoOut', '-lScePad', '-lSceUserService', '-lSceVideodec2', '-lSceAudioOut'];
+const libraries = config.boot ? ['-lc', '-lkernel'] : ['-lc++', '-lc++abi', '-lunwind', '-lc', '-lkernel', '-lSceNet', '-lSceSysmodule', '-lSceVideoOut', '-lScePad', '-lSceUserService', '-lSceVideodec2', '-lSceAudioOut', '-lSceImeDialog'];
 run(linker, ['-m', 'elf_x86_64', '-pie',
   '--script=' + script, '--eh-frame-hdr', '-z', 'max-page-size=0x4000',
   '-o', join(output, 'probe.elf'), ...objects, join(sdk, 'lib', 'crt1.o'),

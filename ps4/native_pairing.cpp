@@ -1,4 +1,5 @@
 #include "native_pairing.hpp"
+#include <algorithm>
 #include "steamlink/crypto.hpp"
 #include "steamlink/discovery.hpp"
 #include "steamlink/x25519.hpp"
@@ -65,7 +66,7 @@ void NativePairing::load_identity(FILE* log, std::uint64_t seed) {
         if (protocol == "3") {
             steamlink::Bytes key;
             if (!address.empty() && steamlink::from_hex(key_hex, key) && key.size() == 32)
-                peers_.push_back({address, hostname, std::move(key)});
+                peers_.push_back({address, hostname, std::move(key), false, false, {}, {}});
             // Additional records use hex for the hostname so delimiters and
             // whitespace never affect parsing.
             for (auto record = read_line_value(file, "peer"); !record.empty();
@@ -78,7 +79,29 @@ void NativePairing::load_identity(FILE* log, std::uint64_t seed) {
                     !steamlink::from_hex(record.substr(first + 1, last - first - 1), name)) continue;
                 if (!steamlink::from_hex(record.substr(last + 1), peer_key) || peer_key.size() != 32) continue;
                 peers_.push_back({record.substr(0, first), std::string(name.begin(), name.end()),
-                    std::move(peer_key)});
+                    std::move(peer_key), false, false, {}, {}});
+            }
+
+            // Profiles are optional trailing records. Older builds still read
+            // all pairing keys, and existing installs inherit their defaults.
+            std::rewind(file);
+            for (auto record = read_line_value(file, "pc_profile"); !record.empty();
+                 record = read_line_value(file, "pc_profile")) {
+                unsigned index = 0, flags = 0, sensitivity = 0, preset = 0;
+                int name_start = 0;
+                if (std::sscanf(record.c_str(), "%u|%u|%u|%u|%n",
+                                &index, &flags, &sensitivity, &preset, &name_start) != 4 ||
+                    !name_start || index >= peers_.size() || flags > 15 || sensitivity > 150 || preset > 2)
+                    continue;
+                const auto name = record.substr(name_start);
+                steamlink::Bytes alias;
+                if (name.size() > 48 || (!name.empty() && !steamlink::from_hex(name, alias))) continue;
+                auto& peer = peers_[index];
+                peer.favorite = flags & 1;
+                peer.has_preferences = flags & 2;
+                peer.preferences = {bool(flags & 4), bool(flags & 8), sensitivity,
+                    static_cast<steamlink::VideoPreset>(preset)};
+                peer.alias = steamlink::printable(std::string(alias.begin(), alias.end()));
             }
         }
         std::fclose(file);
@@ -148,6 +171,86 @@ bool NativePairing::clear_authorization(const std::string& address, const std::s
     if (log) std::fprintf(log, "pairing authorization cleared for one PC; new PIN required\n");
     return true;
 }
+void NativePairing::list_computers(std::vector<steamlink::UiHostEntry>& computers) const {
+    std::vector<bool> seen(peers_.size(), false);
+    for (auto& host : computers) {
+        const auto index = find_peer(host.address, host.hostname);
+        if (index == peers_.size()) continue;
+        seen[index] = true;
+        host.paired = true;
+        host.favorite = peers_[index].favorite;
+        host.alias = peers_[index].alias;
+    }
+    for (std::size_t i = 0; i < peers_.size(); ++i) {
+        const auto& peer = peers_[i];
+        if (!seen[i])
+            computers.push_back({peer.hostname, peer.address, false, true, false, peer.favorite, 0, peer.alias});
+    }
+    std::stable_sort(computers.begin(), computers.end(), [](const auto& a, const auto& b) {
+        if (a.favorite != b.favorite) return a.favorite;
+        if (a.online != b.online) return a.online;
+        return a.paired && !b.paired;
+    });
+}
+
+std::string NativePairing::alias(const std::string& address, const std::string& hostname) const {
+    const auto index = find_peer(address, hostname);
+    return index == peers_.size() ? std::string{} : peers_[index].alias;
+}
+
+bool NativePairing::set_alias(const steamlink::UiHostEntry& host, std::string name, FILE* log) {
+    const auto index = find_peer(host.address, host.hostname);
+    if (index == peers_.size()) return false;
+    auto& alias = peers_[index].alias;
+    const auto old = alias;
+    alias = std::move(name);
+    if (save_identity(log)) return true;
+    alias = old;
+    return false;
+}
+
+bool NativePairing::toggle_favorite(const steamlink::UiHostEntry& host, FILE* log) {
+    const auto index = find_peer(host.address, host.hostname);
+    if (index == peers_.size()) return false;
+    auto& favorite = peers_[index].favorite;
+    favorite = !favorite;
+    if (save_identity(log)) return true;
+    favorite = !favorite;
+    return false;
+}
+
+steamlink::PcPreferences NativePairing::preferences(const std::string& address, const std::string& hostname,
+                                                    steamlink::PcPreferences defaults) const {
+    const auto index = find_peer(address, hostname);
+    return index < peers_.size() && peers_[index].has_preferences ? peers_[index].preferences : defaults;
+}
+
+bool NativePairing::set_preferences(const steamlink::UiState& state, FILE* log) {
+    const auto index = find_peer(state.address, state.hostname);
+    if (index == peers_.size()) return false;
+    auto& peer = peers_[index];
+    const auto old = peer.preferences;
+    const bool had_preferences = peer.has_preferences;
+    peer.preferences = {state.start_in_big_picture, state.small_cursor, state.touchpad_mouse, state.video_preset};
+    peer.has_preferences = true;
+    if (save_identity(log)) return true;
+    peer.preferences = old;
+    peer.has_preferences = had_preferences;
+    return false;
+}
+
+void NativePairing::remember_host(const std::string& address, const std::string& hostname, FILE* log) {
+    const auto index = find_peer(address, hostname);
+    if (index >= peers_.size()) return;
+    const auto saved_address = peers_[index].address;
+    if (!index && saved_address == address) return;
+    peers_[index].address = address;
+    std::rotate(peers_.begin(), peers_.begin() + index, peers_.begin() + index + 1);
+    if (save_identity(log)) return;
+    std::rotate(peers_.begin(), peers_.begin() + 1, peers_.begin() + index + 1);
+    peers_[index].address = saved_address;
+}
+
 bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::string& host,
                           std::uint16_t port, std::uint64_t seed, int reuse_socket) {
     log_ = log;
@@ -297,15 +400,20 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
                                                                       response.auth_key) ||
                                 steamlink::pairing_confirm_shared_key(shared, identity_.device_id,
                                                                       response.auth_key);
-                if (log) std::fprintf(log, "pairing key exchange derived=%d confirm=%d persistent=%s\n",
-                    derived ? 1 : 0, confirmed ? 1 : 0, steamlink::hex(persistent).c_str());
+                if (log) std::fprintf(log, "pairing key exchange derived=%d confirm=%d\n",
+                    derived ? 1 : 0, confirmed ? 1 : 0);
                 if (!derived) {
                     finish(state, steamlink::PairStatus::failed, "Key exchange failed");
                     return;
                 }
                 const auto peer = find_peer(host_, hostname_);
-                if (peer == peers_.size()) peers_.push_back({host_, hostname_, std::move(persistent)});
-                else peers_[peer] = {host_, hostname_, std::move(persistent)};
+                if (peer == peers_.size())
+                    peers_.push_back({host_, hostname_, std::move(persistent), false, false, {}, {}});
+                else {
+                    peers_[peer].address = host_;
+                    peers_[peer].hostname = hostname_;
+                    peers_[peer].key = std::move(persistent);
+                }
                 save_identity(log);
                 // The host expects the type-14 authorization confirmation;
                 // without it the pairing job logs "timed out waiting for
@@ -381,7 +489,7 @@ void NativePairing::finish(steamlink::UiState& state, steamlink::PairStatus stat
     state.pair_detail = detail;
     if (log_) std::fprintf(log_, "pairing finished status=%d detail=%s\n", int(status), status == steamlink::PairStatus::success ? "paired" : detail.c_str());
 }
-void NativePairing::save_identity(FILE* log) {
+bool NativePairing::save_identity(FILE* log) {
     if (FILE* file = std::fopen(identity_temp_path, "w")) {
         std::fprintf(file, "protocol=3\nserial=%s\ndevice_id=%s\n",
             identity_.serial.c_str(), steamlink::hex(device_id_bytes(identity_.device_id)).c_str());
@@ -397,10 +505,21 @@ void NativePairing::save_identity(FILE* log) {
                     steamlink::hex(name).c_str(), steamlink::hex(peer.key).c_str());
             }
         }
+        for (std::size_t i = 0; i < peers_.size(); ++i) {
+            const auto& peer = peers_[i];
+            if (!peer.favorite && !peer.has_preferences && peer.alias.empty()) continue;
+            const auto& settings = peer.preferences;
+            const unsigned flags = (peer.favorite ? 1u : 0u) | (peer.has_preferences ? 2u : 0u) |
+                (settings.start_in_big_picture ? 4u : 0u) | (settings.small_cursor ? 8u : 0u);
+            const steamlink::Bytes alias(peer.alias.begin(), peer.alias.end());
+            std::fprintf(file, "pc_profile=%zu|%u|%u|%u|%s\n",
+                i, flags, settings.touchpad_mouse, unsigned(settings.video_preset), steamlink::hex(alias).c_str());
+        }
         const bool written = std::ferror(file) == 0;
         const bool closed = std::fclose(file) == 0;
-        if (written && closed && std::rename(identity_temp_path, identity_path) == 0) return;
+        if (written && closed && std::rename(identity_temp_path, identity_path) == 0) return true;
         std::remove(identity_temp_path);
     }
     if (log) std::fprintf(log, "pairing identity could not be persisted\n");
+    return false;
 }

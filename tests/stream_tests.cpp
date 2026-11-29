@@ -174,7 +174,17 @@ int main() {
         check(!pad.update({}, 23000, true, false, 45).tap, "overlay press suppresses mouse click");
         pad.update({true, 4, 900, 400}, 24000, true, false, 45);
         pad.update({true, 4, 900, 400, true}, 25000, true, false, 45);
-        check(!pad.update({}, 26000, true, false, 45).tap, "multi-touch cancels a pending tap");
+        result = pad.update({}, 26000, true, false, 45);
+        check(result.right_click && !result.tap, "two fingers tap for right-click");
+        pad.update({true, 4, 900, 400, true}, 27000, true, false, 45);
+        result = pad.update({true, 4, 900, 496, true}, 28000, true, false, 45);
+        check(result.wheel == 2 && !result.dy, "two fingers scroll instead of moving the pointer");
+        pad.update({true, 4, 900, 496}, 29000, true, false, 45);
+        check(!pad.update({}, 30000, true, false, 45).right_click, "scrolling does not click");
+        check_hex_equal(steamlink::stream_mouse_button(true), Bytes{0x10, 0x02}, "right mouse button");
+        check_hex_equal(steamlink::stream_mouse_wheel(-2), from_hex_text("10781d00000040"), "wheel up");
+        check_hex_equal(steamlink::stream_mouse_wheel(1),
+            from_hex_text("1088ffffffffffffffff011d0000803f"), "wheel down");
 
         check_hex_equal(steamlink::stream_mouse_motion(9, -9),
             from_hex_text("200928f7ffffffffffffffff01"), "relative mouse motion protobuf");
@@ -188,7 +198,7 @@ int main() {
             "infinite cursor position rejected");
         check(steamlink::stream_parse_cursor(from_hex_text("1801"), cursor) && !cursor.visible,
             "locked cursor hidden");
-        check_hex_equal(steamlink::stream_mouse_left_button(), Bytes{0x10, 0x01}, "left mouse button");
+        check_hex_equal(steamlink::stream_mouse_button(), Bytes{0x10, 0x01}, "left mouse button");
     }
     const auto set_config = steamlink::stream_media_set_config(negotiation);
     check(!set_config.empty() && set_config[0] == 0x0a,

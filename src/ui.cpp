@@ -431,11 +431,12 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         }
         if(!s.stream_overlay) return UiAction::none;
         if(pressed&circle_button) { s.stream_overlay=false; return UiAction::none; }
-        if(pressed&(up|left)) s.overlay_focus=(s.overlay_focus+2)%3;
-        if(pressed&(down|right)) s.overlay_focus=(s.overlay_focus+1)%3;
+        if(pressed&(up|left)) s.overlay_focus=(s.overlay_focus+3)%4;
+        if(pressed&(down|right)) s.overlay_focus=(s.overlay_focus+1)%4;
         if(pressed&cross) {
             if(s.overlay_focus==0) return UiAction::guide_pulse;
             if(s.overlay_focus==1) { s.stream_overlay=false; return UiAction::stream_end; }
+            if(s.overlay_focus==2) return UiAction::recover_picture;
             s.stream_overlay=false;
         }
         return UiAction::none;
@@ -473,16 +474,19 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
     if(s.page==UiPage::computers) {
         // While the discovery animation owns the page there are no selectable
         // items (the list and the actions only appear after the search).
-        if(s.searching) return UiAction::none;
-        const unsigned cards=s.host_count;
+        if(s.searching && s.hosts.empty()) return UiAction::none;
+        const unsigned cards=unsigned(s.hosts.size());
         const unsigned actions=cards?2u:1u;
         const unsigned total=cards+actions;
         if(pressed&down) s.focus=(s.focus+1)%total;
         if(pressed&up) s.focus=(s.focus+total-1)%total;
         if((pressed&right) && cards && s.focus<cards) s.focus=cards;
         if((pressed&left) && cards && s.focus>=cards) s.focus=0;
+        const bool on_pc=s.focus<cards;
+        if(on_pc && s.hosts[s.focus].paired && (pressed&square)) return UiAction::host_favorite;
+        if(on_pc && s.hosts[s.focus].paired && (pressed&touchpad)) return UiAction::host_rename;
         if(pressed&cross) {
-            if(s.focus<cards) { s.selected_host=s.focus; s.page=UiPage::home; s.focus=0; return UiAction::host_select; }
+            if(on_pc) return UiAction::host_select;
             if(cards && s.focus==cards) return UiAction::net_test;
             return UiAction::rescan;
         }
@@ -493,6 +497,8 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         return UiAction::none;
     }
     if(s.page==UiPage::settings) {
+        if(s.focus==7 && (pressed&left)) return UiAction::touchpad_slower;
+        if(s.focus==7 && (pressed&right)) return UiAction::touchpad_faster;
         if(pressed&(down|right)) s.focus=(s.focus+1)%9;
         if(pressed&(up|left)) s.focus=(s.focus+8)%9;
         if(pressed&cross) {
@@ -500,7 +506,7 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
             case 0:
                 s.page=UiPage::computers; s.focus=0;
                 return (s.searching || s.host_found) ? UiAction::none : UiAction::rescan;
-            case 1: s.page=UiPage::presets; s.focus=1; return UiAction::none;
+            case 1: s.page=UiPage::presets; s.focus=unsigned(s.video_preset); return UiAction::none;
             case 2: return UiAction::audio_toggle;
             case 3: return UiAction::net_test;
             case 4: s.page=UiPage::advanced; s.focus=0; return UiAction::none;
@@ -518,23 +524,9 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         if((pressed&right) && s.focus<3) s.focus=(s.focus+1)%3;
         if((pressed&left) && s.focus<3) s.focus=(s.focus+2)%3;
         if(pressed&cross) {
-            if(s.focus==1) {
-                s.message_title="Enhanced 1080p";
-                s.message_body="This preset is active: 1920x1080 at 60 fps, 30 Mbit/s, with 48 kHz PCM audio.";
-                s.page=UiPage::message;
-                return UiAction::none;
-            }
-            if(s.focus==0) {
-                s.message_title="Standard preset unavailable";
-                s.message_body="This client streams at native 1080p60. Lower-resolution presets are unavailable.";
-                s.page=UiPage::message;
-                return UiAction::none;
-            }
-            if(s.focus==2) {
-                s.message_title="Enhanced 4K is unsupported";
-                s.message_body="The PS4 and the current decoder support up to 1920x1080 at 60 fps.";
-                s.page=UiPage::message;
-                return UiAction::none;
+            if(s.focus<3) {
+                s.video_preset=static_cast<VideoPreset>(s.focus);
+                return UiAction::video_preset_changed;
             }
             if(s.focus==3) { s.page=UiPage::advanced; s.focus=0; return UiAction::none; }
             return UiAction::net_test;
@@ -563,7 +555,8 @@ bool host_lists_equal(const std::vector<UiHostEntry>& a,const std::vector<UiHost
     if(a.size()!=b.size()) return false;
     for(std::size_t i=0;i<a.size();++i)
         if(a[i].hostname!=b[i].hostname || a[i].address!=b[i].address ||
-           a[i].streaming!=b[i].streaming || a[i].paired!=b[i].paired)
+           a[i].streaming!=b[i].streaming || a[i].paired!=b[i].paired ||
+           a[i].online!=b[i].online || a[i].favorite!=b[i].favorite || a[i].alias!=b[i].alias)
             return false;
     return true;
 }
@@ -577,7 +570,7 @@ bool host_lists_equal(const std::vector<UiHostEntry>& a,const std::vector<UiHost
 // idle. A page that does show a field must still compare it, so each branch
 // mirrors its render_* function exactly.
 bool ui_state_equal(const UiState& a,const UiState& b) {
-    if(a.page!=b.page || a.focus!=b.focus) return false;
+    if(a.page!=b.page || a.focus!=b.focus || a.video_preset!=b.video_preset || a.host_alias!=b.host_alias) return false;
     switch(a.page) {
     case UiPage::home:
         // Hero card, three status rows and the notice strip.
@@ -683,9 +676,9 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     if(!s.notice.empty())
         notice_strip(p,a,s.notice,s.notice_bad?theme::error:theme::ok);
     else if(s.paired)
-        text_caption(p,a,"Paired with "+s.hostname+". Press X to start streaming.",64,566,theme::text_faint);
+        text_caption(p,a,"Paired with "+(s.host_alias.empty()?s.hostname:s.host_alias)+". Press X to start streaming.",64,566,theme::text_faint);
     else if(s.host_found)
-        text_caption(p,a,"Press X to pair with "+s.hostname+".",64,566,theme::text_faint);
+        text_caption(p,a,"Press X to pair with "+(s.host_alias.empty()?s.hostname:s.host_alias)+".",64,566,theme::text_faint);
     // Settings and help buttons.
     for(unsigned i=0;i<2;++i) {
         const int cx=i==0?1128:1216,cy=74;
@@ -702,8 +695,8 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 }
 
 void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Computers","Select a computer running Steam");
-    if(s.searching) {
+    page_header(p,a,"Computers",s.searching?"Scanning the network for Steam PCs":"Saved and discovered Steam PCs");
+    if(s.searching && s.hosts.empty()) {
         const int cx=640;
         icon_monitor(p,cx-40,236,80,theme::text);
         icon_monitor(p,cx-40,470,80,theme::text_dim);
@@ -716,32 +709,29 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         footer_hint(p,a,"Triangle: Rescan  |  Circle: Back");
         return;
     }
-    if(s.host_count) {
-        for(unsigned i=0;i<s.host_count;++i) {
-            const int y=166+int(i)*132;
-            const bool selected=s.focus==i;
-            const bool has_entry=i<s.hosts.size();
-            const std::string name=has_entry?s.hosts[i].hostname:
-                (i==s.selected_host?s.hostname:"PC "+std::to_string(i+1));
-            const std::string address=has_entry?s.hosts[i].address:
-                (i==s.selected_host?s.address:std::string());
-            const bool advertised=has_entry?s.hosts[i].streaming:s.streaming_advertised;
-            const bool paired_row=has_entry?s.hosts[i].paired:
-                (i==s.selected_host && s.paired);
-            card(p,64,y,560,124,selected);
-            icon_monitor(p,100,y+36,44,theme::text);
-            text_body(p,a,name,176,y+20,theme::text,28);
-            text_caption(p,a,address,178,y+64,theme::text_dim);
-            text_caption(p,a,paired_row?"Paired with this console":
-                (advertised?"Remote Play enabled":"Remote Play disabled"),
-                178,y+90,paired_row?theme::ok:theme::text_faint);
-            status_dot(p,600,y+62,paired_row?theme::ok:(advertised?theme::warn:theme::off));
+    if(!s.hosts.empty()) {
+        constexpr unsigned visible=5;
+        const unsigned count=unsigned(s.hosts.size());
+        const unsigned focused=std::min(s.focus,count-1);
+        const unsigned first=focused>=visible?focused-visible+1:0;
+        for(unsigned i=first;i<count && i<first+visible;++i) {
+            const int y=166+int(i-first)*98;
+            const auto& host=s.hosts[i];
+            const auto name=host.alias.empty()?host.hostname:host.alias;
+            const auto label=host.favorite?"* "+name:name;
+            const std::string status=!host.online?"Offline or Steam closed":
+                !host.streaming?"Remote Play disabled":host.paired?"Online  |  Paired":"Online  |  Pair to connect";
+            card(p,64,y,560,90,s.focus==i);
+            icon_monitor(p,94,y+27,40,theme::text);
+            text_body(p,a,label,152,y+7,theme::text,24);
+            text_caption(p,a,status,154,y+51,theme::text_dim);
+            status_dot(p,599,y+46,host.online && host.streaming?theme::ok:theme::off);
         }
         // Side actions mirror the reference layout.
         const int ax=680,aw=536;
         for(unsigned i=0;i<2;++i) {
             const int y=166+int(i)*84;
-            const bool selected=s.focus==s.host_count+i;
+            const bool selected=s.focus==count+i;
             row_panel(p,ax,y,aw,76,selected);
             text_body(p,a,i==0?"Network Test":"Rescan",ax+24,y+10,theme::text);
             text_caption(p,a,i==0?net_test_value(s):"Restarts LAN discovery",ax+26,y+44,
@@ -749,7 +739,7 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             icon_chevron_right(p,ax+aw-40,y+26,24,theme::text_dim);
         }
         if(s.net_test==NetTestState::running) draw_spinner(p,s,1200,134,16);
-        footer_hint(p,a,"X: Select  |  D-pad: Navigate  |  Circle: Back");
+        footer_hint(p,a,"X: Select  |  Square: Favorite  |  Touchpad: Rename  |  Circle: Back");
         return;
     }
     text_center_body(p,a,"No computers found",640,300,theme::text);
@@ -780,14 +770,15 @@ void render_pairing(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 
 void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 #ifdef STEAMLINK_BUILD_VERSION
-    page_header(p,a,"Settings","Version " STEAMLINK_BUILD_VERSION " (English)");
+    page_header(p,a,"Settings",s.paired?"Profile: "+(s.host_alias.empty()?s.hostname:s.host_alias):
+        "Default settings  |  Version " STEAMLINK_BUILD_VERSION);
 #else
     page_header(p,a,"Settings","English build");
 #endif
     struct CardInfo { const char* label; std::string value; int icon; };
     const CardInfo cards[3]={
-        {"Computer",s.host_found?s.hostname:"No PC",0},
-        {"Streaming","Enhanced 1080p",1},
+        {"Computer",s.host_found?(s.host_alias.empty()?s.hostname:s.host_alias):"No PC",0},
+        {"Streaming",video_profile(s.video_preset).name,1},
         {"Audio",s.audio_enabled?(s.audio_active?"48 kHz PCM active":"PCM 48 kHz"):"Off",2},
     };
     for(unsigned i=0;i<3;++i) {
@@ -805,10 +796,10 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
     const RowInfo rows[]={
         {"Network Test",net_test_value(s),net_test_color(s)},
-        {"Performance Info",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":"1080p60  |  H.264  |  30 Mbit/s",theme::text_dim},
+        {"Performance Info",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":video_profile(s.video_preset).name,theme::text_dim},
         {"Help","Connection, controller, and audio",theme::text_dim},
         {"Start in Big Picture",s.start_in_big_picture?"On":"Off (Desktop)",theme::text_dim},
-        {"Touchpad Mouse",s.touchpad_mouse==0?"Off":s.touchpad_mouse==1?"Low":"Normal",theme::text_dim},
+        {"Touchpad Mouse",s.touchpad_mouse==0?"Off":"< "+std::to_string(s.touchpad_mouse)+"% >",theme::text_dim},
         {"Pointer Size",s.small_cursor?"Small (PS4)":"Host",theme::text_dim},
     };
     for(unsigned i=0;i<sizeof(rows)/sizeof(rows[0]);++i) {
@@ -819,26 +810,25 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+14,rows[i].color);
         if(i<3) icon_chevron_right(p,1176,y+10,24,theme::text_dim);
     }
-    footer_hint(p,a,"X: Select  |  Circle: Back");
+    footer_hint(p,a,s.focus==7?"Left / Right: Sensitivity  |  X: On / Off  |  Circle: Back":
+        "X: Select  |  Circle: Back");
 }
 
 void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     page_header(p,a,"Streaming Settings","Streaming quality preset");
-    struct PresetInfo { const char* label; const char* line1; const char* line2; bool active; bool available; };
-    const PresetInfo presets[3]={
-        {"Standard","Unavailable","Fixed 1080p60 profile",false,false},
-        {"Enhanced 1080p","1920x1080  |  60 fps","30 Mbit/s  |  H.264",true,true},
-        {"Enhanced 4K","Unsupported","PS4: Up to 1080p",false,false},
-    };
     for(unsigned i=0;i<3;++i) {
+        const auto preset=static_cast<VideoPreset>(i);
+        const auto profile=video_profile(preset);
+        const bool active=s.video_preset==preset;
         const int x=64+int(i)*320,y=166;
-        const bool selected=s.focus==i;
-        card(p,x,y,300,240,selected,presets[i].active);
-        icon_monitor(p,x+118,y+34,64,presets[i].available?theme::text:theme::off);
-        text_center_body(p,a,presets[i].label,x+150,y+140,presets[i].available?theme::text:theme::text_dim);
-        text_center_caption(p,a,presets[i].line1,x+150,y+182,presets[i].available?theme::ok:theme::text_faint);
-        text_center_caption(p,a,presets[i].line2,x+150,y+206,theme::text_faint);
-        if(presets[i].active) icon_check(p,x+252,y+18,28,theme::ok);
+        card(p,x,y,300,240,s.focus==i,active);
+        icon_monitor(p,x+118,y+34,64,theme::text);
+        text_center_body(p,a,profile.name,x+150,y+140,theme::text);
+        text_center_caption(p,a,std::to_string(profile.width)+"x"+std::to_string(profile.height)+
+            "  |  60 fps",x+150,y+182,theme::ok);
+        text_center_caption(p,a,std::to_string(profile.bitrate_kbps/1000)+
+            " Mbit/s  |  H.264",x+150,y+206,theme::text_faint);
+        if(active) icon_check(p,x+252,y+18,28,theme::ok);
     }
     const RowInfo rows[2]={
         {"Customize","Resolution, codec, audio, and input",theme::text_dim},
@@ -857,10 +847,11 @@ void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 
 void render_advanced(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     page_header(p,a,"Advanced Settings","Current session values");
+    const auto profile=video_profile(s.video_preset);
     const std::string rows[12][2]={
-        {"Resolution","1920x1080"},
+        {"Requested resolution",std::to_string(profile.width)+"x"+std::to_string(profile.height)},
         {"Frame rate","60 fps"},
-        {"Bitrate","30 Mbit/s"},
+        {"Requested bitrate",std::to_string(profile.bitrate_kbps/1000)+" Mbit/s"},
         {"Video codec","H.264 (hardware)"},
         {"Hardware decoding","Yes (sceVideodec2)"},
         {"Audio",s.audio_enabled?(s.audio_active?"48 kHz stereo PCM active":"48 kHz stereo PCM"):"Off"},
@@ -952,7 +943,10 @@ bool ui_render(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const U
     case UiPage::advanced: render_advanced(pixels,a,s); break;
     case UiPage::help: render_help(pixels,a,s); break;
     case UiPage::connecting: render_connecting(pixels,a,s); break;
-    case UiPage::streaming: render_streaming_page(pixels,a,s); break;
+    case UiPage::streaming:
+        if(s.stream_overlay) ui_render_overlay(pixels,count,a,s);
+        else render_streaming_page(pixels,a,s);
+        break;
     case UiPage::message: render_message(pixels,a,s); break;
     }
     return true;
@@ -981,28 +975,32 @@ void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a
     for(std::size_t i=0;i<total;++i) pixels[i]=((pixels[i]>>1)&0x7f7f7f7fu)|0xff000000u;
 #endif
     // Session stats.
-    blend_rectangle(pixels,40,36,560,132,theme::overlay_panel,215);
-    border_color(pixels,40,36,560,132,3,theme::panel_line);
-    text_caption(pixels,a,"1920x1080  |  60 fps  |  H.264  |  30 Mbit/s",64,58,theme::text_dim);
+    blend_rectangle(pixels,40,36,625,154,theme::overlay_panel,215);
+    border_color(pixels,40,36,625,154,3,theme::panel_line);
+    text_caption(pixels,a,std::to_string(s.video_width)+"x"+std::to_string(s.video_height)+"  |  "+
+        std::to_string(s.stream_fps)+" fps  |  Picture age: "+
+        std::to_string(s.picture_age_ms)+" ms",64,58,theme::text_dim);
     text_caption(pixels,a,s.audio_active?"Audio: PCM 48 kHz  |  FIFO "+std::to_string(s.audio_fifo_ms)+" ms":
         (s.audio_enabled?"Audio: Waiting":"Audio: Off"),64,92,theme::text_dim);
-    text_caption(pixels,a,"Latency: "+std::to_string(s.input_latency_ms)+" ms  |  Video: "+
-        std::to_string(s.stream_fps)+" fps  |  Queue: "+std::to_string(s.video_queue),64,126,theme::text_dim);
+    text_caption(pixels,a,"Video gaps: "+std::to_string(s.video_gaps)+
+        "  |  Receive queue drops: "+std::to_string(s.media_queue_drops),64,126,theme::text_dim);
+    text_caption(pixels,a,"Fresh frame requests: "+std::to_string(s.picture_recoveries)+
+        "  |  Decoder restarts: "+std::to_string(s.decoder_restarts),64,157,theme::text_dim);
     // Controls.
-    const int px=390,py=196,pw=500,ph=330;
+    const int px=390,py=206,pw=500,ph=372;
     blend_rectangle(pixels,px,py,pw,ph,theme::overlay_panel,230);
     border_color(pixels,px,py,pw,ph,3,theme::selection);
     text_center_body(pixels,a,"Streaming",px+pw/2,py+26,theme::text);
-    const char* labels[3]={"Back to Steam","End Stream","Resume"};
-    for(unsigned i=0;i<3;++i) {
-        const int bx=px+60,by=py+80+int(i)*74,bw=pw-120,bh=60;
+    const char* labels[]={"Back to Steam","End Stream","Recover Picture","Resume"};
+    for(unsigned i=0;i<4;++i) {
+        const int bx=px+60,by=py+80+int(i)*63,bw=pw-120,bh=54;
         const bool selected=s.overlay_focus==i;
         gradient_rectangle(pixels,bx,by,bw,bh,selected?theme::accent:theme::card,
             selected?theme::accent_dark:0xff0d3c66);
         border_color(pixels,bx,by,bw,bh,3,selected?theme::selection:theme::panel_line);
         text_center_body(pixels,a,labels[i],bx+bw/2,by+14,0xffffffff);
     }
-    text_caption(pixels,a,"Back to Steam opens the PC library (PS).",px+64,py+296,theme::text_faint);
+    text_caption(pixels,a,"Back to Steam opens the PC library (PS).",px+64,py+339,theme::text_faint);
     text_center_caption(pixels,a,"Touchpad or Circle: Close  |  X: Select",640,680,theme::text_dim);
 }
 } // namespace steamlink

@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current version is **1.0.41**.
+Current preview is **1.0.42**.
 
 ## AI assistance and upstream credit
 
@@ -18,8 +18,9 @@ The upstream project and its contributors retain credit for the original client.
 [Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
 
 The fork maintainer reported that the English interface worked on a physical
-PS4. The v1.0.41 package passed automated host tests and PS4 package verification.
-The shutdown fix and held-direction menu scrolling still need a live PS4 test.
+PS4. The v1.0.42 package passed automated host tests and PS4 package verification.
+The new recovery controls, PC profiles, touchpad gestures, and streaming presets
+still need a live PS4 test.
 
 ## Requirements
 
@@ -30,7 +31,7 @@ The shutdown fix and held-direction menu scrolling still need a live PS4 test.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.41.pkg` from the Releases page.
+1. Download `SteamLinkPs4_1.0.42.pkg` from the Releases page.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -45,9 +46,10 @@ the network is running Steam, press **Square** to cycle through the PCs and
 3. In Steam, enter the **four-digit PIN** displayed on the PS4.
 
 Pair each PC once. The PS4 saves each pairing separately, and streaming starts
-automatically after pairing. Open **Computers** or use **Square** on the home
-screen to switch among PCs currently on the network. One PC streams at a time.
-If a saved PC's network address changes, the client can still find it by name.
+automatically after pairing. Open **Computers** to see saved PCs, including offline ones. Highlight a paired
+PC and press **Square** to favorite it or press the **touchpad** to rename it.
+Select an online PC and press **X** on the home screen to connect. The app prefers
+the last PC you streamed from when it finds that PC on the network.
 
 ## Controls
 
@@ -64,7 +66,9 @@ If a saved PC's network address changes, the client can still find it by name.
 Hold the D-pad or left stick to move through menu items continuously.
 
 In **Settings**, turn **Start in Big Picture** off to request a desktop stream
-instead. The setting applies the next time you start streaming. If Steam still
+instead. Startup mode, pointer size, touchpad sensitivity, and streaming quality
+are saved for the selected paired PC. Changes to startup and video settings apply
+when you reconnect. If Steam still
 opens Big Picture, exit Big Picture from its Power menu while staying connected.
 
 **Pointer Size → Small (PS4)** draws a smaller pointer when the host sends
@@ -73,9 +77,13 @@ cursor coordinates separately. Changes apply on the next connection. Select
 
 During streaming, the controller sends input to the game.
 
-- **Swipe the touchpad** to move the mouse and **tap** to left-click. Set **Touchpad Mouse** to Off, Low, or Normal in Settings.
-- **Press the touchpad** to open the overlay with **Back to Steam**, **End Stream**,
-  and **Resume**.
+- Swipe the touchpad to move the mouse, tap to left-click, swipe with two fingers
+  to scroll, or tap with two fingers to right-click. In **Settings → Touchpad Mouse**,
+  use left and right to adjust sensitivity and **X** to toggle mouse input.
+- Press the touchpad to open the overlay. It shows picture age, video gaps,
+  receive queue drops, and recovery attempts. Select **Recover Picture** if the
+  video freezes. The app can also recover automatically while the host is still
+  sending data.
 - **Hold Options + touchpad for about one second** to end the stream.
 - **Close the app from the PS4 menu** to shut down the threads and release audio,
   video, and network resources.
@@ -84,7 +92,8 @@ During streaming, the controller sends input to the game.
 
 - Automatic discovery of PCs running Steam on the local network (UDP 27036).
 - PIN pairing with RSA-2048 key escrow and X25519 key exchange.
-- Native H.264 1080p60 video with hardware decoding via `sceVideodec2`.
+- Hardware-decoded H.264 at up to 1080p60 via `sceVideodec2`. Under **Streaming**
+  you can request 1080p at 30 or 15 Mbit/s, or 720p at 8 Mbit/s.
 - **48 kHz stereo Raw PCM audio** via `sceAudioOut` with a roughly 21 ms buffer
   to keep sound in sync with video.
 - Steam Link-style interface with a home screen, computer list, pairing,
@@ -146,7 +155,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.41/video/`.
+written to `ps4/build/v1.0.42/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -154,7 +163,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.41.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.42.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout
