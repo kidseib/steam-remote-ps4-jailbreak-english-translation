@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "native_streaming.hpp"
 #include "nv12_convert.hpp"
 #include "steamlink/audio_fifo.hpp"
@@ -177,6 +178,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
         return false;
     }
     persistent_key_ = persistent_key;
+    small_cursor_ = state.small_cursor;
     host_ = host;
     port_ = port ? port : steamlink::discovery_port;
     rng_ = steamlink::Rng(seed);
@@ -327,8 +329,8 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     state.stream_pending = true;
     state.session_ready = false;
     state.stream_detail = "Request sent to the PC";
-    if (log) std::fprintf(log, "streaming started host=%s port=%u request_id=%u desktop=%d host_id=%llu\n",
-        host_.c_str(), unsigned(port_), request_id_, state.start_in_big_picture ? 0 : 1,
+    if (log) std::fprintf(log, "streaming started host=%s port=%u request_id=%u interface=%s host_id=%llu\n",
+        host_.c_str(), unsigned(port_), request_id_, state.start_in_big_picture ? "Big Picture" : "Desktop",
         static_cast<unsigned long long>(host_client_id_));
     if (!send_request(log, state)) return false;
     ++sends_;
@@ -483,6 +485,9 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         // handshake, encryption counters and control window). This is the
         // recovery that used to require closing and reopening the application.
         media_reconnect_requested_ = false;
+        cursor_ = {};
+        mouse_dx_ = mouse_dy_ = 0;
+        host_activity_ = 0;
         if (media_socket_ >= 0) sceNetSocketClose(media_socket_);
         media_socket_ = -1;
         if (log) std::fprintf(log, "media reconnect: connection dropped, rebuilding\n");
@@ -763,7 +768,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                         const auto body = steamlink::stream_media_set_config(init,
                             requested_video_width_, requested_video_height_, requested_video_bitrate_,
                             "Steam Link PS4", requested_video_fps_, requested_video_codec_,
-                            audio_requested_codec_);
+                            audio_requested_codec_, 2, !small_cursor_);
                         media_config_sent_ = send_control_packet(
                             steamlink::StreamControl::negotiation_set_config, body, log);
                         if (log) std::fprintf(log,
@@ -851,6 +856,17 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                     raw_audio_message_.clear();
                     audio_pending_fragments_.clear();
                     audio_message_active_ = false;
+                } else if (id == steamlink::StreamControl::show_cursor && small_cursor_) {
+                    steamlink::stream_parse_cursor(decrypted, cursor_);
+                } else if (id == steamlink::StreamControl::hide_cursor) {
+                    cursor_.visible = false;
+                } else if (id == steamlink::StreamControl::set_activity) {
+                    std::uint32_t activity = 0;
+                    if (steamlink::stream_parse_activity(decrypted, activity) && activity != host_activity_) {
+                        host_activity_ = activity;
+                        if (log) std::fprintf(log, "media Steam activity=%u desktop_requested=%d\n",
+                            activity, state.start_in_big_picture ? 0 : 1);
+                    }
                 } else if (id == steamlink::StreamControl::remote_hid) {
                     // Host HID requests for the announced generic gamepad.
                     // Answer every one (a non-zero result is what makes the
@@ -1719,6 +1735,40 @@ void NativeStreaming::release_video_slot(unsigned slot) {
 void NativeStreaming::drop_video_slot(unsigned slot) {
     if (slot >= display_slot_count_) return;
     __atomic_store_n(&display_slot_state_[slot], slot_free, __ATOMIC_RELEASE);
+}
+
+void NativeStreaming::update_mouse(FILE* log, int dx, int dy, bool tap, bool enabled,
+                                  std::uint64_t now) {
+    if (!enabled || !media_negotiation_complete_ || !video_channel_ || video_stop_us_ || host_activity_ == 4) {
+        mouse_dx_ = mouse_dy_ = 0;
+        return;
+    }
+    mouse_dx_ = std::clamp(mouse_dx_ + dx, -256, 256);
+    mouse_dy_ = std::clamp(mouse_dy_ + dy, -256, 256);
+    // Leave room for gamepad reports and control traffic.
+    if (control_window_.capacity() - control_window_.in_flight() < 4) return;
+    if ((mouse_dx_ || mouse_dy_) && now - mouse_last_send_us_ >= 16000) {
+        auto next = cursor_;
+        if (small_cursor_ && next.visible) {
+            next.x = std::clamp(next.x + float(mouse_dx_) / steamlink::ui_width, 0.f, 1.f);
+            next.y = std::clamp(next.y + float(mouse_dy_) / steamlink::ui_height, 0.f, 1.f);
+        }
+        const auto sequence = control_window_.next_sequence();
+        send_control_packet(steamlink::StreamControl::mouse_motion,
+            steamlink::stream_mouse_motion(mouse_dx_, mouse_dy_, next.visible ? &next : nullptr), log);
+        // The reliability window owns a packet once its sequence is assigned,
+        // even if the first UDP send needs a retry.
+        if (control_window_.next_sequence() != sequence) {
+            mouse_dx_ = mouse_dy_ = 0;
+            mouse_last_send_us_ = now;
+            cursor_ = next;
+        }
+    }
+    if (tap) {
+        const auto click = steamlink::stream_mouse_left_button();
+        send_control_packet(steamlink::StreamControl::mouse_down, click, log);
+        send_control_packet(steamlink::StreamControl::mouse_up, click, log);
+    }
 }
 
 void NativeStreaming::set_pad_state(const PadState& pad) {
@@ -2873,6 +2923,10 @@ int NativeStreaming::receive_media_packet(std::uint8_t* destination, std::size_t
     return count;
 }
 void NativeStreaming::stop() {
+    cursor_ = {};
+    mouse_dx_ = mouse_dy_ = 0;
+    mouse_last_send_us_ = 0;
+    host_activity_ = 0;
     // Best-effort gamepad detach while the media socket is still open so the
     // host tears the virtual controller down immediately.
     if (gamepad_attached_ && media_socket_ >= 0 && media_connected_ &&

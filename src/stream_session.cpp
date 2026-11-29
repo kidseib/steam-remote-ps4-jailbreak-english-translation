@@ -1,5 +1,6 @@
 #include "steamlink/stream_session.hpp"
 #include <cstring>
+#include <cmath>
 
 namespace steamlink {
 namespace {
@@ -13,6 +14,13 @@ void append_varint(Bytes& out, std::uint64_t value) {
 void append_field(Bytes& out, unsigned number, std::uint64_t value) {
     append_varint(out, std::uint64_t(number) << 3);
     append_varint(out, value);
+}
+void append_float(Bytes& out, unsigned number, float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_varint(out, (std::uint64_t(number) << 3) | 5);
+    for (unsigned i = 0; i < 4; ++i)
+        out.push_back(static_cast<std::uint8_t>(bits >> (8 * i)));
 }
 void append_bytes(Bytes& out, unsigned number, const Bytes& value) {
     append_varint(out, (std::uint64_t(number) << 3) | 2);
@@ -365,7 +373,7 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
                               std::uint32_t height, std::uint32_t bitrate_kbps,
                               const std::string& system_info, std::uint32_t framerate,
                               std::uint32_t video_codec, std::uint32_t audio_codec,
-                              std::uint32_t audio_channels) {
+                              std::uint32_t audio_channels, bool host_cursor) {
     if (!width || !height || !bitrate_kbps || !framerate) return {};
     // The host only accepts a codec it advertised; anything else falls back to
     // audio disabled so the session still starts.
@@ -380,8 +388,8 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
     append_field(config, 3, video_codec); // 4 = H.264 (NVENC), 1 = Raw NV12
     if (init.supports_remote_hid) append_field(config, 5, 1);
     if (init.supports_touch_input) append_field(config, 6, 1);
-    // Request the host-rendered pointer because PS4 has no client cursor layer.
-    append_field(config, 7, 1); // disable_client_cursor
+    // Request the host-rendered pointer when local cursor drawing is disabled.
+    append_field(config, 7, host_cursor ? 1 : 0); // disable_client_cursor
 
     Bytes client;
     append_field(client, 1, 2); // balanced
@@ -398,7 +406,7 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
     Bytes caps;
     append_bytes(caps, 1, Bytes(system_info.begin(), system_info.end()));
     append_field(caps, 3, 50000); append_field(caps, 4, 50000);
-    append_field(caps, 7, 1); // disable_client_cursor
+    append_field(caps, 7, host_cursor ? 1 : 0); // disable_client_cursor
     append_field(caps, 13, 1); append_field(caps, 13, 3);
     // Client audio capability: only the Raw PCM decoder is implemented, so
     // advertising Opus would make the host pick a codec we cannot decode.
@@ -410,6 +418,64 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
     append_bytes(message, 2, client);
     append_bytes(message, 3, caps);
     return message;
+}
+
+bool stream_parse_cursor(const Bytes& payload, StreamCursor& cursor) {
+    auto next = cursor;
+    bool has_x = false, has_y = false, locked = false;
+    for (std::size_t offset = 0; offset < payload.size();) {
+        std::uint64_t tag = 0;
+        if (!read_varint(payload, offset, tag) || !tag) return false;
+        if (tag == 13 || tag == 21) {
+            if (payload.size() - offset < 4) return false;
+            std::uint32_t bits = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                bits |= std::uint32_t(payload[offset++]) << (8 * i);
+            float coordinate;
+            std::memcpy(&coordinate, &bits, sizeof(coordinate));
+            if (!std::isfinite(coordinate) || coordinate < 0 || coordinate > 1) return false;
+            if (tag == 13) { next.x = coordinate; has_x = true; }
+            else { next.y = coordinate; has_y = true; }
+        } else if (tag == 24) {
+            std::uint64_t value = 0;
+            if (!read_varint(payload, offset, value)) return false;
+            locked = value != 0;
+        } else if (!skip_field(payload, offset, unsigned(tag & 7))) return false;
+    }
+    next.visible = !locked && ((has_x && has_y) || cursor.visible);
+    cursor = next;
+    return true;
+}
+
+bool stream_parse_activity(const Bytes& payload, std::uint32_t& activity) {
+    for (std::size_t offset = 0; offset < payload.size();) {
+        std::uint64_t tag = 0;
+        if (!read_varint(payload, offset, tag)) return false;
+        if (tag == 8) {
+            std::uint64_t value = 0;
+            if (!read_varint(payload, offset, value) || value < 1 || value > 5) return false;
+            activity = static_cast<std::uint32_t>(value);
+            return true;
+        }
+        if (!tag || !skip_field(payload, offset, unsigned(tag & 7))) return false;
+    }
+    return false;
+}
+
+Bytes stream_mouse_motion(int dx, int dy, const StreamCursor* absolute) {
+    Bytes payload;
+    if (absolute) {
+        append_float(payload, 2, absolute->x);
+        append_float(payload, 3, absolute->y);
+    } else {
+        append_field(payload, 4, static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)));
+        append_field(payload, 5, static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)));
+    }
+    return payload;
+}
+
+Bytes stream_mouse_left_button() {
+    return {0x10, 0x01}; // button 1 = left
 }
 
 Bytes stream_encrypted_control_packet(std::uint8_t connection_id,

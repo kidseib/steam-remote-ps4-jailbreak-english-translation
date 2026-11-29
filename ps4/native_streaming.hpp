@@ -76,6 +76,8 @@ public:
     // Local pad snapshot, forwarded to the host (Remote HID). Safe to call
     // every frame; reports are only sent when the state changes.
     void set_pad_state(const PadState& pad);
+    void update_mouse(FILE* log, int dx, int dy, bool tap, bool enabled, std::uint64_t now);
+    const steamlink::StreamCursor& cursor() const { return cursor_; }
     // Overlay "Back to Steam": asserts Guide on the next few reports so the
     // host opens its Steam interface without a physical PS press.
     void request_guide_pulse() { pad_guide_pulse_ = 3; }
@@ -455,6 +457,11 @@ private:
     std::uint64_t remote_hid_list_us_ = 0;
     std::uint16_t remote_hid_report_timestamp_ = 0;
     PadState pad_state_{};
+    steamlink::StreamCursor cursor_{};
+    bool small_cursor_ = false;
+    int mouse_dx_ = 0, mouse_dy_ = 0;
+    std::uint64_t mouse_last_send_us_ = 0;
+    std::uint32_t host_activity_ = 0;
     volatile std::uint32_t pad_revision_ = 0;
     std::uint32_t pad_revision_sent_ = 0;
     // State changes are re-sent on the next few ticks (the probe that the host

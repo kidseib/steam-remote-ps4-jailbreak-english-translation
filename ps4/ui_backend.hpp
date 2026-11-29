@@ -1,4 +1,5 @@
 #pragma once
+#include "steamlink/touchpad.hpp"
 #include "steamlink/stream_session.hpp"
 #include "steamlink/ui.hpp"
 #include <cstdio>
@@ -24,6 +25,7 @@ public:
     // starved the controller polling). The buffer stays in flight until
     // take_completed_video_flip() reports it on screen.
     bool present_video_buffer(unsigned index);
+    void render_cursor(unsigned index, int x, int y);
     // One video buffer whose flip completed, or -1 when none. Flips complete
     // in submission order, so the values come back in the order presented.
     int take_completed_video_flip();
@@ -80,7 +82,8 @@ public:
     // Returns newly pressed UI edges; when `snapshot` is provided it also
     // receives the full state of the first connected pad (buttons, sticks and
     // analog triggers) for the Remote HID path.
-    std::uint32_t poll(bool& connected, steamlink::StreamPadState* snapshot = nullptr);
+    std::uint32_t poll(bool& connected, steamlink::StreamPadState* snapshot = nullptr,
+                       steamlink::TouchContact* touch = nullptr);
     // Console user that owns the pad handles; sceAudioOutOpen needs the same
     // user id so the streamed audio plays on the signed-in account's port.
     int user_id() const { return user_; }

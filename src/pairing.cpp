@@ -424,7 +424,7 @@ Bytes encode_streaming_request(const StreamingRequest& request) {
     field(body, 3, static_cast<std::uint64_t>(request.maximum_resolution_y));
     field(body, 4, static_cast<std::uint64_t>(request.audio_channel_count));
     string_field(body, 5, request.device_version);
-    field(body, 6, request.stream_desktop ? 1 : 0); // false requests Steam shell/Big Picture
+    // The current Steam Link client omits the legacy stream_desktop field.
     bytes_field(body, 7, request.device_token);
     bytes_field(body, 8, {});           // pin (empty, set)
     field(body, 9, 1);                  // enable_video_streaming
@@ -445,7 +445,7 @@ Bytes encode_streaming_request(const StreamingRequest& request) {
         bytes_field(body, 18, reserved);
     }
     field(body, 19, 0);                 // gameid
-    field(body, 20, request.stream_desktop ? 3 : 0); // Desktop or default Steam interface
+    field(body, 20, request.stream_desktop ? 3 : 2); // Desktop or Big Picture
     field(body, 21, 60); field(body, 22, 1);
     field(body, 23, 1);                 // display_hdr
     return body;

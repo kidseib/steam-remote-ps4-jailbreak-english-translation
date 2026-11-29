@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current version is **1.0.39**.
+Current version is **1.0.40**.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Current version is **1.0.39**.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.39.pkg` from the Releases page.
+1. Download `SteamLinkPs4_1.0.40.pkg` from the Releases page.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -48,11 +48,17 @@ If a saved PC's network address changes, the client can still find it by name.
 | Open the console menu | **PS** |
 
 In **Settings**, turn **Start in Big Picture** off to request a desktop stream
-instead. The setting applies the next time you start streaming.
+instead. The setting applies the next time you start streaming. If Steam still
+opens Big Picture, exit Big Picture from its Power menu while staying connected.
+
+**Pointer Size → Small (PS4)** draws a smaller pointer when the host sends
+cursor coordinates separately. Changes apply on the next connection. Select
+**Host** to use Steam's video-rendered pointer instead.
 
 During streaming, the controller sends input to the game.
 
-- **Tap the touchpad** to open the overlay with **Back to Steam**, **End Stream**,
+- **Swipe the touchpad** to move the mouse and **tap** to left-click. Set **Touchpad Mouse** to Off, Low, or Normal in Settings.
+- **Press the touchpad** to open the overlay with **Back to Steam**, **End Stream**,
   and **Resume**.
 - **Hold Options + touchpad for about one second** to end the stream.
 - **Close the app from the PS4 menu** to shut down the threads and release audio,
@@ -124,7 +130,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.39/video/`.
+written to `ps4/build/v1.0.40/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -132,7 +138,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.39.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.40.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

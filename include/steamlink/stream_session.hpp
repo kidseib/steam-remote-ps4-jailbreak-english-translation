@@ -22,6 +22,12 @@ enum class StreamControl : std::uint32_t {
     stop_audio_data = 51,
     start_video_data = 52,
     stop_video_data = 53,
+    mouse_motion = 54,
+    mouse_down = 56,
+    mouse_up = 57,
+    show_cursor = 63,
+    hide_cursor = 64,
+    set_activity = 98,
     set_target_framerate = 69,
     video_decoder_info = 80,
     set_target_bitrate = 94,
@@ -179,7 +185,18 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init,
                               std::uint32_t framerate = 60,
                               std::uint32_t video_codec = 4,
                               std::uint32_t audio_codec = 1,
-                              std::uint32_t audio_channels = 2);
+                              std::uint32_t audio_channels = 2,
+                              bool host_cursor = true);
+
+// Steam's pointer position is normalized against the streamed frame.
+struct StreamCursor {
+    float x = 0, y = 0;
+    bool visible = false;
+};
+bool stream_parse_cursor(const Bytes& payload, StreamCursor& cursor);
+bool stream_parse_activity(const Bytes& payload, std::uint32_t& activity);
+Bytes stream_mouse_motion(int dx, int dy, const StreamCursor* absolute = nullptr);
+Bytes stream_mouse_left_button();
 
 // Control ids after authentication carry the encrypted stream-frame envelope.
 Bytes stream_encrypted_control_packet(std::uint8_t connection_id,

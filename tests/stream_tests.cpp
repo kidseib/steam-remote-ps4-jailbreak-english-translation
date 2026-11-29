@@ -1,5 +1,6 @@
 #include "steamlink/stream_session.hpp"
 #include "steamlink/control_window.hpp"
+#include "steamlink/touchpad.hpp"
 #include "hid_parity_fixture.inc"
 #include <algorithm>
 #include <cstdlib>
@@ -159,6 +160,36 @@ int main() {
           negotiation.video_codecs == std::vector<std::uint32_t>({4}) &&
           negotiation.supports_remote_hid && negotiation.supports_touch_input,
           "NegotiationInit parsed");
+    {
+        steamlink::TouchpadMouse pad;
+        auto result = pad.update({true, 1, 900, 400}, 1000, true, false, 45);
+        check(!result.dx && !result.dy && !result.tap, "touchdown anchors the pointer");
+        result = pad.update({true, 1, 920, 380}, 2000, true, false, 45);
+        check(result.dx == 9 && result.dy == -9, "touchpad generates scaled relative movement");
+        check(!pad.update({}, 3000, true, false, 45).tap, "swipe release does not click");
+        pad.update({true, 2, 900, 400}, 4000, true, false, 45);
+        check(pad.update({}, 20000, true, false, 45).tap, "short touch is a mouse click");
+        pad.update({true, 3, 900, 400}, 21000, true, false, 45);
+        pad.update({true, 3, 900, 400}, 22000, true, true, 45);
+        check(!pad.update({}, 23000, true, false, 45).tap, "overlay press suppresses mouse click");
+        pad.update({true, 4, 900, 400}, 24000, true, false, 45);
+        pad.update({true, 4, 900, 400, true}, 25000, true, false, 45);
+        check(!pad.update({}, 26000, true, false, 45).tap, "multi-touch cancels a pending tap");
+
+        check_hex_equal(steamlink::stream_mouse_motion(9, -9),
+            from_hex_text("200928f7ffffffffffffffff01"), "relative mouse motion protobuf");
+        steamlink::StreamCursor cursor;
+        check(steamlink::stream_parse_cursor(from_hex_text("0d0000803e150000003f"), cursor) &&
+            cursor.visible && cursor.x == 0.25f && cursor.y == 0.5f,
+            "host cursor position parsed at normalized coordinates");
+        check_hex_equal(steamlink::stream_mouse_motion(0, 0, &cursor),
+            from_hex_text("150000803e1d0000003f"), "absolute mouse motion protobuf");
+        check(!steamlink::stream_parse_cursor(from_hex_text("0d0000807f"), cursor),
+            "infinite cursor position rejected");
+        check(steamlink::stream_parse_cursor(from_hex_text("1801"), cursor) && !cursor.visible,
+            "locked cursor hidden");
+        check_hex_equal(steamlink::stream_mouse_left_button(), Bytes{0x10, 0x01}, "left mouse button");
+    }
     const auto set_config = steamlink::stream_media_set_config(negotiation);
     check(!set_config.empty() && set_config[0] == 0x0a,
           "media SetConfig built");
@@ -273,6 +304,11 @@ int main() {
         check(varint_field(config, 7, value) && value == 1 &&
             varint_field(caps, 7, value) && value == 1,
             "negotiated config and client caps request a host-rendered cursor");
+        const auto local_cursor = steamlink::stream_media_set_config(negotiation, 1920, 1080,
+            30000, "Steam Link PS4", 60, 4, 1, 2, false);
+        check(varint_field(bytes_field(local_cursor, 1), 7, value) && value == 0 &&
+            varint_field(bytes_field(local_cursor, 3), 7, value) && value == 0,
+            "Small pointer mode requests Steam's separate cursor");
         check(varint_field(client, 10, value) && value == 1, "client enables audio");
         check(varint_field(client, 12, value) && value == 2, "client requests stereo");
         check(varint_field(client, 20, value) && value == 1, "client flags uncompressed audio");

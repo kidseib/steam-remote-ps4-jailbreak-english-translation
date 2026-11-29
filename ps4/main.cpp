@@ -57,6 +57,11 @@ void load_options(steamlink::UiState& state) {
         else if(std::strcmp(line,"audio=1")==0) state.audio_enabled=true;
         else if(std::strcmp(line,"big_picture=0")==0) state.start_in_big_picture=false;
         else if(std::strcmp(line,"big_picture=1")==0) state.start_in_big_picture=true;
+        else if(std::strcmp(line,"touchpad_mouse=0")==0) state.touchpad_mouse=0;
+        else if(std::strcmp(line,"touchpad_mouse=1")==0) state.touchpad_mouse=1;
+        else if(std::strcmp(line,"touchpad_mouse=2")==0) state.touchpad_mouse=2;
+        else if(std::strcmp(line,"small_cursor=0")==0) state.small_cursor=false;
+        else if(std::strcmp(line,"small_cursor=1")==0) state.small_cursor=true;
     }
     std::fclose(file);
 }
@@ -64,8 +69,8 @@ void load_options(steamlink::UiState& state) {
 bool save_options(const steamlink::UiState& state) {
     FILE* file=std::fopen(options_temp_path,"w");
     if(!file) return false;
-    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\n",
-        state.audio_enabled?1:0,state.start_in_big_picture?1:0)>=0;
+    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\ntouchpad_mouse=%u\nsmall_cursor=%d\n",
+        state.audio_enabled?1:0,state.start_in_big_picture?1:0,state.touchpad_mouse,state.small_cursor?1:0)>=0;
     const bool closed=std::fclose(file)==0;
     if(written && closed && std::rename(options_temp_path,options_path)==0) return true;
     std::remove(options_temp_path);
@@ -172,12 +177,14 @@ int main() {
     unsigned present_rejected=0;
     unsigned ui_present_failures=0;
     std::uint64_t quit_chord_start=0;
+    steamlink::TouchpadMouse touchpad;
     for(;;) {
         // The console asked the application to quit: leave the loop so the
         // ordered shutdown below runs and main() returns 0.
         if(terminate_requested) break;
         steamlink::StreamPadState pad_state{};
-        const auto pressed=controller.poll(state.controller_connected,&pad_state);
+        steamlink::TouchContact contact;
+        const auto pressed=controller.poll(state.controller_connected,&pad_state,&contact);
         // While the local overlay is open the game receives a neutral pad, so
         // navigating the menu never reaches it. Otherwise the full pad state is
         // forwarded (NativeStreaming only transmits changes).
@@ -189,6 +196,12 @@ int main() {
             streaming.set_pad_state(pad_state);
         }
         const auto action=steamlink::ui_input(state,pressed);
+        const bool mouse_enabled=state.page==steamlink::UiPage::streaming &&
+            !state.stream_overlay && state.touchpad_mouse!=0;
+        const auto mouse_now=sceKernelGetProcessTime();
+        const auto motion=touchpad.update(contact,mouse_now,mouse_enabled,
+            (pad_state.buttons&0x100000u)!=0,state.touchpad_mouse==1?45:85);
+        streaming.update_mouse(log,motion.dx,motion.dy,motion.tap,mouse_enabled,mouse_now);
         switch(action) {
         case steamlink::UiAction::rescan:
             restart_discovery();
@@ -215,6 +228,14 @@ int main() {
             break;
         case steamlink::UiAction::big_picture_toggle:
             state.start_in_big_picture=!state.start_in_big_picture;
+            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            break;
+        case steamlink::UiAction::touchpad_mouse_cycle:
+            state.touchpad_mouse=(state.touchpad_mouse+1)%3;
+            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            break;
+        case steamlink::UiAction::cursor_size_toggle:
+            state.small_cursor=!state.small_cursor;
             if(!save_options(state)) notify("SteamLink: Could not save settings.");
             break;
         case steamlink::UiAction::audio_toggle:
@@ -370,6 +391,11 @@ int main() {
             // Local overlay first: it is drawn over the converted frame, so the
             // picture never has to be copied or re-rendered.
             if(state.stream_overlay) display.render_overlay(video_slot,state);
+            else if(state.small_cursor && streaming.cursor().visible) {
+                const auto& cursor=streaming.cursor();
+                display.render_cursor(video_slot,int(cursor.x*(steamlink::ui_width-1)),
+                    int(cursor.y*(steamlink::ui_height-1)));
+            }
             // Asynchronous flip: submit and return. Blocking on vsync here cost
             // ~14 ms per frame and capped the Remote HID reports at ~83 Hz,
             // which is the input delay the 1080p physical test reported.

@@ -175,6 +175,26 @@ bool Ps4Display::render_overlay(unsigned index, const steamlink::UiState& state)
     writeback_scanout(video_buffers_[index],ui_frame_bytes);
     return true;
 }
+void Ps4Display::render_cursor(unsigned index, int x, int y) {
+    if(index>=video_buffer_count || !video_buffers_[index] ||
+       x<0 || x>=steamlink::ui_width || y<0 || y>=steamlink::ui_height) return;
+    // Fixed-size arrow in output pixels, independent of the host's DPI.
+    constexpr char arrow[][14]={
+        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+        "#.......#", "#........#", "#.........#", "#..........#", "#......#####",
+        "#...#..#", "#..# #..#", "#.#  #..#", "##    #..#", "#     #..#",
+        "       ##",
+    };
+    for(int row=0;row<int(sizeof(arrow)/sizeof(arrow[0])) && y+row<steamlink::ui_height;++row) {
+        auto* line=video_buffers_[index]+(y+row)*steamlink::ui_width+x;
+        int column=0;
+        for(;arrow[row][column] && x+column<steamlink::ui_width;++column) {
+            if(arrow[row][column]=='#') line[column]=0xff101010;
+            else if(arrow[row][column]=='.') line[column]=0xfff8f8f8;
+        }
+        writeback_scanout(line,std::size_t(column)*sizeof(*line));
+    }
+}
 bool Ps4Display::present_video_buffer(unsigned index) {
     if(index>=video_buffer_count) return false;
     // Asynchronous presentation: submit the flip and return. VideoOut indices
@@ -301,7 +321,9 @@ bool Ps4Controller::initialize(FILE* log) {
     return false;
 }
 
-std::uint32_t Ps4Controller::poll(bool& connected, steamlink::StreamPadState* snapshot) {
+std::uint32_t Ps4Controller::poll(bool& connected, steamlink::StreamPadState* snapshot,
+                                steamlink::TouchContact* touch) {
+    if(touch) *touch={};
     connected=false;
     std::uint32_t pressed=0;
     bool snapshot_taken=false;
@@ -319,16 +341,22 @@ std::uint32_t Ps4Controller::poll(bool& connected, steamlink::StreamPadState* sn
         // A pad keeps reporting its last state while disconnected; only the
         // live values are useful.
         const auto buttons=data.connected?data.buttons:0u;
-        if (snapshot && data.connected && !snapshot_taken) {
+        if ((snapshot || touch) && data.connected && !snapshot_taken) {
             // First connected pad drives the virtual DualShock 4.
             snapshot_taken=true;
-            snapshot->buttons=buttons;
-            snapshot->lx=data.leftStick.x;
-            snapshot->ly=data.leftStick.y;
-            snapshot->rx=data.rightStick.x;
-            snapshot->ry=data.rightStick.y;
-            snapshot->l2=data.analogButtons.l2;
-            snapshot->r2=data.analogButtons.r2;
+            if(touch && data.touch.fingers) {
+                const auto& finger=data.touch.touch[0];
+                *touch={true,finger.finger,finger.x,finger.y,data.touch.fingers>1};
+            }
+            if(snapshot) {
+                snapshot->buttons=buttons;
+                snapshot->lx=data.leftStick.x;
+                snapshot->ly=data.leftStick.y;
+                snapshot->rx=data.rightStick.x;
+                snapshot->ry=data.rightStick.y;
+                snapshot->l2=data.analogButtons.l2;
+                snapshot->r2=data.analogButtons.r2;
+            }
         }
         if (log_ && buttons != reported_[i]) {
             reported_[i]=buttons;

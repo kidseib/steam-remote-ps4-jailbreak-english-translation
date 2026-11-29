@@ -466,8 +466,8 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         return UiAction::none;
     }
     if(s.page==UiPage::settings) {
-        if(pressed&(down|right)) s.focus=(s.focus+1)%7;
-        if(pressed&(up|left)) s.focus=(s.focus+6)%7;
+        if(pressed&(down|right)) s.focus=(s.focus+1)%9;
+        if(pressed&(up|left)) s.focus=(s.focus+8)%9;
         if(pressed&cross) {
             switch(s.focus) {
             case 0:
@@ -478,6 +478,8 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
             case 3: return UiAction::net_test;
             case 4: s.page=UiPage::advanced; s.focus=0; return UiAction::none;
             case 6: return UiAction::big_picture_toggle;
+            case 7: return UiAction::touchpad_mouse_cycle;
+            case 8: return UiAction::cursor_size_toggle;
             default: s.page=UiPage::help; return UiAction::none;
             }
         }
@@ -574,6 +576,7 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
         return a.host_found==b.host_found && a.hostname==b.hostname &&
             a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
             a.start_in_big_picture==b.start_in_big_picture &&
+            a.touchpad_mouse==b.touchpad_mouse && a.small_cursor==b.small_cursor &&
             a.net_test==b.net_test && a.net_test_ms==b.net_test_ms &&
             a.stream_fps==b.stream_fps && a.input_latency_ms==b.input_latency_ms;
     case UiPage::presets:
@@ -773,19 +776,21 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_center_caption(p,a,cards[i].value,x+150,y+162,theme::text_dim);
     }
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
-    const RowInfo rows[4]={
+    const RowInfo rows[]={
         {"Network Test",net_test_value(s),net_test_color(s)},
         {"Performance Info",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":"1080p60  |  H.264  |  30 Mbit/s",theme::text_dim},
         {"Help","Connection, controller, and audio",theme::text_dim},
         {"Start in Big Picture",s.start_in_big_picture?"On":"Off (Desktop)",theme::text_dim},
+        {"Touchpad Mouse",s.touchpad_mouse==0?"Off":s.touchpad_mouse==1?"Low":"Normal",theme::text_dim},
+        {"Pointer Size",s.small_cursor?"Small (PS4)":"Host",theme::text_dim},
     };
-    for(unsigned i=0;i<4;++i) {
-        const int y=386+int(i)*65;
+    for(unsigned i=0;i<sizeof(rows)/sizeof(rows[0]);++i) {
+        const int y=376+int(i)*46;
         const bool selected=s.focus==3+i;
-        row_panel(p,64,y,1152,60,selected);
-        text_body(p,a,rows[i].label,88,y+12,theme::text);
-        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+20,rows[i].color);
-        if(i!=3) icon_chevron_right(p,1176,y+18,24,theme::text_dim);
+        row_panel(p,64,y,1152,43,selected);
+        text_body(p,a,rows[i].label,88,y+1,theme::text);
+        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+14,rows[i].color);
+        if(i<3) icon_chevron_right(p,1176,y+10,24,theme::text_dim);
     }
     footer_hint(p,a,"X: Select  |  Circle: Back");
 }
@@ -860,7 +865,7 @@ void render_help(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         "Video: Hardware-decoded H.264 at 1080p and 60 fps.",
         "Audio: 48 kHz stereo PCM through the console's main output.",
         "Controller: DualShock 4 input goes to the PC over Remote HID.",
-        "Tap the touchpad during play to open the overlay.",
+        "Swipe to move the pointer, tap to click, or press the pad to open the overlay.",
         "Hold Options + touchpad for 1 second to end the stream.",
         "Press PS to open Steam on your PC and switch games.",
         s.hostname.empty()?"No computer paired yet.":
