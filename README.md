@@ -18,10 +18,9 @@ video recovery, desktop startup, and DualShock 4 touchpad and cursor options.
 The upstream project and its contributors retain credit for the original client.
 [Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
 
-The fork maintainer reported that the English interface worked on a physical
-PS4. The v1.0.43 package passed automated host tests and PS4 package verification.
-The new recovery controls, PC profiles, touchpad gestures, and streaming presets
-still need a live PS4 test.
+The fork maintainer tested v1.0.43 on a physical PS4 and reported that the main
+features worked. v1.0.44 passed automated host tests and PS4 package verification.
+The overlay and menu audio changes still need a live PS4 test.
 
 For bug reports, open **Settings → About** and include the version and source
 revision. The same fields appear at the top of `/data/steamlink-ui.log`.
@@ -87,7 +86,9 @@ During streaming, the controller sends input to the game.
 - Press the touchpad to open the overlay. It shows picture age, video gaps,
   receive queue drops, and recovery attempts. Select **Recover Picture** if the
   video freezes. The app can also recover automatically while the host is still
-  sending data.
+  sending data. **Menu audio** is muted by default. Select it in the overlay to
+  keep game audio on while the menu is open. Gameplay audio resumes when you
+  close the overlay.
 - **Hold Options + touchpad for about one second** to end the stream.
 - **Close the app from the PS4 menu** to shut down the threads and release audio,
   video, and network resources.
@@ -162,7 +163,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.43/video/`.
+written to `ps4/build/v1.0.44/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -170,7 +171,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.43.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.44.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

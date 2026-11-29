@@ -61,6 +61,7 @@ enum class UiAction {
     host_select,   // pick the focused host in the computers page
     stream_end,    // overlay: leave the session locally
     recover_picture,
+    overlay_audio_toggle,
     guide_pulse,   // overlay: open the Steam interface on the PC
     net_test,      // measure the LAN round trip to the selected host
     big_picture_toggle,
@@ -160,6 +161,7 @@ struct UiState {
     unsigned net_test_ms = 0;
     // Local overlay over the live video.
     bool stream_overlay = false;
+    bool mute_overlay_audio = true;
     unsigned overlay_focus = 0;
     // Friendly notice shown on the home screen (never a raw error).
     std::string notice;
@@ -182,6 +184,11 @@ bool ui_render(std::uint32_t* pixels, std::size_t count, const UiAssets& assets,
 // Streaming overlay drawn on top of a converted video frame (BGRA device
 // space). Dims the picture and draws the local controls; used only while the
 // session is live.
+struct UiOverlayRegion { int x, y, width, height; };
+inline constexpr UiOverlayRegion ui_overlay_regions[] = {
+    {64, 170, 512, 330}, // stream statistics
+    {608, 118, 608, 484}, // controls and button hints
+};
 void ui_render_overlay(std::uint32_t* pixels, std::size_t count, const UiAssets& assets, const UiState& state);
 // One-line friendly description of the current session stage (connecting page
 // and overlay stats), derived from the real negotiation state.

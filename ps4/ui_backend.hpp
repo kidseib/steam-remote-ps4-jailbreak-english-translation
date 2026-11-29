@@ -65,6 +65,10 @@ private:
     off_t ui_memory_offset_ = 0;
     std::size_t ui_memory_size_ = 0;
     std::vector<std::uint32_t> staging_;
+    bool overlay_cached_ = false;
+    bool cached_overlay_muted_ = true;
+    unsigned cached_overlay_focus_ = 0;
+    std::uint64_t overlay_refresh_us_ = 0;
     std::uint32_t* buffers_[2]{};
     std::uint32_t* video_buffers_[video_buffer_count]{};
     unsigned index_ = 0;

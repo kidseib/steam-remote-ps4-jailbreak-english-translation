@@ -1547,6 +1547,7 @@ void* NativeStreaming::audio_thread_entry(void* context) {
 // silence so the device clock keeps running instead of stalling the pipeline.
 void NativeStreaming::audio_thread_loop() {
     std::vector<std::int16_t> block(std::size_t(audio_block_frames_) * 2, 0);
+    bool muted = false;
     while (!__atomic_load_n(&audio_thread_stop_, __ATOMIC_ACQUIRE)) {
         // Latency guard, before priming: a large burst (the first PCM packet of
         // the session) must not become permanent delay. Trimming here is safe
@@ -1574,6 +1575,20 @@ void NativeStreaming::audio_thread_loop() {
             std::fill(block.begin(), block.end(), 0);
             audio_fifo_.count_underflow();
         }
+        const bool mute = __atomic_load_n(&audio_muted_, __ATOMIC_ACQUIRE);
+        // Consume incoming PCM and keep the port clock running while muted.
+        // Fade across one block at the transition to avoid a click.
+        if (mute != muted) {
+            for (unsigned frame = 0; frame < audio_block_frames_; ++frame) {
+                const int gain = mute ? audio_block_frames_ - 1 - frame : frame;
+                const int divisor = audio_block_frames_ - 1;
+                block[frame * 2] = std::int16_t(block[frame * 2] * gain / divisor);
+                block[frame * 2 + 1] = std::int16_t(block[frame * 2 + 1] * gain / divisor);
+            }
+        } else if (mute) {
+            std::fill(block.begin(), block.end(), 0);
+        }
+        muted = mute;
         const auto output = sceAudioOutOutput(audio_handle_, block.data());
         if (output < 0) {
             if (log_ && audio_blocks_ < 4)

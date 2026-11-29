@@ -62,6 +62,8 @@ void load_options(steamlink::UiState& state) {
         else if(std::strcmp(line,"video_preset=2")==0) state.video_preset=steamlink::VideoPreset::wifi_1080p;
         else if(std::strcmp(line,"audio=0")==0) state.audio_enabled=false;
         else if(std::strcmp(line,"audio=1")==0) state.audio_enabled=true;
+        else if(std::strcmp(line,"mute_overlay_audio=0")==0) state.mute_overlay_audio=false;
+        else if(std::strcmp(line,"mute_overlay_audio=1")==0) state.mute_overlay_audio=true;
         else if(std::strcmp(line,"big_picture=0")==0) state.start_in_big_picture=false;
         else if(std::strcmp(line,"big_picture=1")==0) state.start_in_big_picture=true;
         else if(std::strcmp(line,"touchpad_mouse=0")==0) state.touchpad_mouse=0;
@@ -81,12 +83,12 @@ steamlink::PcPreferences current_preferences(const steamlink::UiState& state) {
     return {state.start_in_big_picture,state.small_cursor,state.touchpad_mouse,state.video_preset};
 }
 
-bool save_options(bool audio_enabled, const steamlink::PcPreferences& settings) {
+bool save_options(const steamlink::UiState& state, const steamlink::PcPreferences& settings) {
     FILE* file=std::fopen(options_temp_path,"w");
     if(!file) return false;
-    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\ntouchpad_sensitivity=%u\nsmall_cursor=%d\nvideo_preset=%u\n",
-        audio_enabled?1:0,settings.start_in_big_picture?1:0,settings.touchpad_mouse,settings.small_cursor?1:0,
-        unsigned(settings.video_preset))>=0;
+    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\ntouchpad_sensitivity=%u\nsmall_cursor=%d\nvideo_preset=%u\nmute_overlay_audio=%d\n",
+        state.audio_enabled?1:0,settings.start_in_big_picture?1:0,settings.touchpad_mouse,settings.small_cursor?1:0,
+        unsigned(settings.video_preset),state.mute_overlay_audio?1:0)>=0;
     const bool closed=std::fclose(file)==0;
     if(written && closed && std::rename(options_temp_path,options_path)==0) return true;
     std::remove(options_temp_path);
@@ -136,7 +138,7 @@ int main() {
             if(pairing.set_preferences(state,log)) return;
         } else {
             const auto settings=current_preferences(state);
-            if(save_options(state.audio_enabled,settings)) { defaults=settings; return; }
+            if(save_options(state,settings)) { defaults=settings; return; }
         }
         apply_pc_preferences();
         notify("SteamLink: Could not save settings.");
@@ -377,7 +379,7 @@ int main() {
         case steamlink::UiAction::audio_toggle:
             state.audio_enabled=!state.audio_enabled;
             streaming.set_audio_codec(state.audio_enabled?1u:0u);
-            if(!save_options(state.audio_enabled,defaults)) notify("SteamLink: Could not save settings.");
+            if(!save_options(state,defaults)) notify("SteamLink: Could not save settings.");
             notify(state.audio_enabled?"SteamLink: Audio enabled (48 kHz PCM).":"SteamLink: Audio disabled.");
             if(log) std::fprintf(log,"UI audio toggled enabled=%d\n",state.audio_enabled?1:0);
             break;
@@ -417,6 +419,13 @@ int main() {
             leave_session("Streaming ended.",false);
             if(log) std::fprintf(log,"UI streaming ended from the overlay\n");
             break;
+        case steamlink::UiAction::overlay_audio_toggle:
+            state.mute_overlay_audio=!state.mute_overlay_audio;
+            if(!save_options(state,defaults)) {
+                state.mute_overlay_audio=!state.mute_overlay_audio;
+                notify("SteamLink: Could not save menu audio setting.");
+            }
+            break;
         case steamlink::UiAction::recover_picture:
             streaming.request_picture_recovery();
             break;
@@ -446,6 +455,8 @@ int main() {
             if(log) std::fprintf(log,"diagnostic autoplay starting authorized session\n");
             start_session();
         }
+        streaming.set_audio_muted(state.page==steamlink::UiPage::streaming &&
+            state.stream_overlay && state.mute_overlay_audio);
         streaming.tick(log,state);
         // The host ended the stream (StopVideoData without a restart, or the
         // media connection went silent): back to the home screen, pairing kept.
@@ -598,7 +609,8 @@ int main() {
                 // Video may be frozen. Use the independent UI buffers so the
                 // overlay is usable even when no new video buffer arrives.
                 const bool redraw=!recovery_screen || rendered_state.stream_overlay!=state.stream_overlay
-                    || rendered_state.overlay_focus!=state.overlay_focus || (state.stream_overlay && input_now>=recovery_screen_refresh_us);
+                    || rendered_state.overlay_focus!=state.overlay_focus
+                    || rendered_state.mute_overlay_audio!=state.mute_overlay_audio || (state.stream_overlay && input_now>=recovery_screen_refresh_us);
                 if(redraw && display.present(state)) {
                     recovery_screen=true;
                     rendered_state=state;

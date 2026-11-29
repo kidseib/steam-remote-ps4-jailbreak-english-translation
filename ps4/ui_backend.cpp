@@ -25,16 +25,21 @@ bool read_asset(const char* path,std::vector<std::uint8_t>& bytes,std::size_t si
 // then goes idle -- the display kept reading stale lines and the physical 0.39
 // runs showed the menu flashing and jagged patches of the previous frame after
 // every button press. clflush writes a dirty line back and invalidates it.
-void writeback_scanout(void* address,std::size_t bytes) {
+void flush_scanout_lines(void* address,std::size_t bytes) {
     if(!address || !bytes) return;
     auto start=reinterpret_cast<std::uintptr_t>(address)&~std::uintptr_t(63);
     const auto end=reinterpret_cast<std::uintptr_t>(address)+bytes;
     for(;start<end;start+=64) _mm_clflush(reinterpret_cast<const void*>(start));
-    _mm_mfence();
 }
+void finish_scanout_writeback() { _mm_mfence(); }
 #else
-void writeback_scanout(void*,std::size_t) {}
+void flush_scanout_lines(void*,std::size_t) {}
+void finish_scanout_writeback() {}
 #endif
+void writeback_scanout(void* address,std::size_t bytes) {
+    flush_scanout_lines(address,bytes);
+    finish_scanout_writeback();
+}
 constexpr std::size_t ui_frame_bytes=std::size_t(steamlink::ui_width)*steamlink::ui_height*4;
 }
 bool Ps4Display::initialize(FILE* log) {
@@ -112,7 +117,6 @@ bool Ps4Display::initialize(FILE* log) {
             ui_memory_=ui_memory;
             ui_memory_offset_=ui_offset;
             ui_memory_size_=ui_pool_bytes;
-            staging_.assign(frame_bytes/4,0);
         } else {
             if(log) std::fprintf(log,"UI register buffers (wc scanout)=%d; falling back to onion\n",registered);
             sceKernelMunmap(ui_memory,ui_pool_bytes);
@@ -134,10 +138,13 @@ bool Ps4Display::initialize(FILE* log) {
     for(unsigned i=0;i<video_buffer_count;++i) video_buffers_[i]=video_slots[i];
     if(log) std::fprintf(log,"UI register buffers=%d count=%u scanout=%s\n",
         registered,2+video_buffer_count,wc_scanout_?"wc-garlic":"onion+writeback");
+    staging_.resize(frame_bytes/4);
     sceVideoOutSetFlipRate(video_,0);
     return true;
 }
 bool Ps4Display::present(const steamlink::UiState& state) {
+    // Full-screen UI can reuse the overlay's staging buffer.
+    overlay_cached_=false;
     const auto render_start=sceKernelGetProcessTime();
     const auto pixel_count=std::size_t(steamlink::ui_width)*steamlink::ui_height;
     // Uncached scanout: draw into the cacheable staging frame first, then copy
@@ -168,11 +175,29 @@ std::uint32_t* Ps4Display::video_buffer(unsigned index) const {
 }
 bool Ps4Display::render_overlay(unsigned index, const steamlink::UiState& state) {
     if(index>=video_buffer_count || !video_buffers_[index]) return false;
-    steamlink::ui_render_overlay(video_buffers_[index],
-        std::size_t(steamlink::ui_width)*steamlink::ui_height,assets_,state);
-    // The overlay is drawn by the main thread into a buffer that is flipped on
-    // this same iteration: same writeback requirement as the menu.
-    writeback_scanout(video_buffers_[index],ui_frame_bytes);
+    const auto now=sceKernelGetProcessTime();
+    if(!overlay_cached_ || cached_overlay_focus_!=state.overlay_focus ||
+       cached_overlay_muted_!=state.mute_overlay_audio || now>=overlay_refresh_us_) {
+        steamlink::ui_render_overlay(staging_.data(),staging_.size(),assets_,state);
+        overlay_cached_=true;
+        cached_overlay_focus_=state.overlay_focus;
+        cached_overlay_muted_=state.mute_overlay_audio;
+        overlay_refresh_us_=now+500000;
+    }
+    // Leave the live picture around the panels untouched, and issue a single
+    // cache fence for the overlay rows instead of writing back all 8 MB.
+    for(const auto& region:steamlink::ui_overlay_regions) {
+        const auto x=steamlink::ui_scale_x(region.x);
+        const auto y_end=steamlink::ui_scale_y(region.y+region.height);
+        const auto bytes=std::size_t(steamlink::ui_scale_x(region.x+region.width)-x)*sizeof(std::uint32_t);
+        for(int y=steamlink::ui_scale_y(region.y);y<y_end;++y) {
+            const auto offset=std::size_t(y)*steamlink::ui_width+x;
+            auto* row=video_buffers_[index]+offset;
+            std::memcpy(row,staging_.data()+offset,bytes);
+            flush_scanout_lines(row,bytes);
+        }
+    }
+    finish_scanout_writeback();
     return true;
 }
 void Ps4Display::render_cursor(unsigned index, int x, int y) {

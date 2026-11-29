@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#if defined(__x86_64__) || defined(_M_X64)
-#include <emmintrin.h>
-#endif
 
 namespace steamlink {
 namespace {
 constexpr unsigned settings_about_focus = 9;
 constexpr unsigned settings_item_count = settings_about_focus + 1;
+constexpr const char* overlay_labels[] = {
+    "Back to Steam", "End Stream", "Recover Picture", "Resume", "Menu audio",
+};
+constexpr unsigned overlay_item_count = sizeof(overlay_labels)/sizeof(overlay_labels[0]);
 
 // ---- Design tokens ---------------------------------------------------------
 // One place for the Steam Link look: deep blue gradient background, translucent
@@ -31,7 +32,6 @@ constexpr std::uint32_t ok = 0xff63c831;
 constexpr std::uint32_t warn = 0xffddb349;
 constexpr std::uint32_t error = 0xffff7a7a;
 constexpr std::uint32_t off = 0xff6b7c8a;
-constexpr std::uint32_t overlay_panel = 0xff081d30;
 }
 
 // ---- Primitives ------------------------------------------------------------
@@ -60,19 +60,6 @@ void rectangle(std::uint32_t* p,int x,int y,int w,int h,std::uint32_t color) {
     const int x0=ui_scale_x(x),y0=ui_scale_y(y),x1=ui_scale_x(x+w),y1=ui_scale_y(y+h);
     for(int row=std::max(y0,0);row<std::min(y1,ui_height);++row)
         for(int col=std::max(x0,0);col<std::min(x1,ui_width);++col) p[row*ui_width+col]=color;
-}
-// Alpha-blended rectangle (used by the streaming overlay over live video).
-void blend_rectangle(std::uint32_t* p,int x,int y,int w,int h,std::uint32_t color,unsigned alpha) {
-    if (alpha >= 255) { rectangle(p,x,y,w,h,color); return; }
-    const int x0=ui_scale_x(x),y0=ui_scale_y(y),x1=ui_scale_x(x+w),y1=ui_scale_y(y+h);
-    for(int row=std::max(y0,0);row<std::min(y1,ui_height);++row)
-        for(int col=std::max(x0,0);col<std::min(x1,ui_width);++col) {
-            auto& dest=p[row*ui_width+col];
-            const auto blend=[&](unsigned shift) {
-                return ((((color>>shift)&255)*alpha+((dest>>shift)&255)*(255-alpha))/255)<<shift;
-            };
-            dest=0xff000000|blend(16)|blend(8)|blend(0);
-        }
 }
 // Vertical gradient panel: interpolates two colors per scanline.
 void gradient_rectangle(std::uint32_t* p,int x,int y,int w,int h,
@@ -435,12 +422,13 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         }
         if(!s.stream_overlay) return UiAction::none;
         if(pressed&circle_button) { s.stream_overlay=false; return UiAction::none; }
-        if(pressed&(up|left)) s.overlay_focus=(s.overlay_focus+3)%4;
-        if(pressed&(down|right)) s.overlay_focus=(s.overlay_focus+1)%4;
+        if(pressed&(up|left)) s.overlay_focus=(s.overlay_focus+overlay_item_count-1)%overlay_item_count;
+        if(pressed&(down|right)) s.overlay_focus=(s.overlay_focus+1)%overlay_item_count;
         if(pressed&cross) {
             if(s.overlay_focus==0) return UiAction::guide_pulse;
             if(s.overlay_focus==1) { s.stream_overlay=false; return UiAction::stream_end; }
             if(s.overlay_focus==2) return UiAction::recover_picture;
+            if(s.overlay_focus==4) return UiAction::overlay_audio_toggle;
             s.stream_overlay=false;
         }
         return UiAction::none;
@@ -626,6 +614,7 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
     case UiPage::streaming:
         // Only the local overlay ever re-renders the session state.
         return a.stream_overlay==b.stream_overlay && a.overlay_focus==b.overlay_focus &&
+            a.mute_overlay_audio==b.mute_overlay_audio &&
             a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
             a.audio_fifo_ms==b.audio_fifo_ms && a.input_latency_ms==b.input_latency_ms &&
             a.stream_fps==b.stream_fps && a.video_queue==b.video_queue &&
@@ -798,7 +787,9 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         default: icon_speaker(p,x+124,y+42,52,theme::text); break;
         }
         text_center_body(p,a,cards[i].label,x+150,y+120,theme::text);
-        text_center_caption(p,a,cards[i].value,x+150,y+162,theme::text_dim);
+        const auto& value=cards[i].value;
+        text_center_caption(p,a,value.size()>26?value.substr(0,23)+"...":value,
+            x+150,y+162,theme::text_dim);
     }
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
     const RowInfo rows[]={
@@ -812,11 +803,11 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     };
     static_assert(3+sizeof(rows)/sizeof(rows[0])==settings_item_count);
     for(unsigned i=0;i<sizeof(rows)/sizeof(rows[0]);++i) {
-        const int y=376+int(i)*40;
+        const int y=374+int(i)*41;
         const bool selected=s.focus==3+i;
-        row_panel(p,64,y,1152,38,selected);
-        text_body(p,a,rows[i].label,88,y+1,theme::text);
-        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+11,rows[i].color);
+        row_panel(p,64,y,1152,39,selected);
+        text_scaled(p,a,rows[i].label,88,y-3,theme::text,0.8f,64);
+        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+5,rows[i].color);
         if(i<3 || 3+i==settings_about_focus) icon_chevron_right(p,1176,y+10,24,theme::text_dim);
     }
     footer_hint(p,a,s.focus==7?"Left / Right: Sensitivity  |  X: On / Off  |  Circle: Back":
@@ -985,55 +976,39 @@ bool ui_render(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const U
     return true;
 }
 
-// Streaming overlay: dims the live picture by half and draws the local
-// controls. Halving the channels is a shift-and-mask per pixel, vectorized
-// with SSE2 when available so the main thread keeps its 1 kHz pad poll while
-// the menu is open (the scalar path stays for other architectures).
+// Draw only the two opaque overlay panels. The display backend can cache
+// them and copy just those regions onto each new video frame.
 void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const UiState& s) {
     if(!pixels || count<std::size_t(ui_width)*ui_height) return;
-    const std::size_t total=std::size_t(ui_width)*ui_height;
-#if defined(__x86_64__) || defined(_M_X64)
-    {
-        const auto half=_mm_set1_epi32(int(0x7f7f7f7fu));
-        const auto alpha=_mm_set1_epi32(int(0xff000000u));
-        std::size_t i=0;
-        for(;i+4<=total;i+=4) {
-            auto value=_mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels+i));
-            value=_mm_and_si128(_mm_srli_epi32(value,1),half);
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(pixels+i),_mm_or_si128(value,alpha));
-        }
-        for(;i<total;++i) pixels[i]=((pixels[i]>>1)&0x7f7f7f7fu)|0xff000000u;
+    const auto& stats=ui_overlay_regions[0];
+    const auto& menu=ui_overlay_regions[1];
+    row_panel(pixels,stats.x,stats.y,stats.width,stats.height,false);
+    const int sx=stats.x+28;
+    text_body(pixels,a,"Connection",sx,stats.y+16,theme::text);
+    const auto video=s.video_width && s.video_height
+        ? std::to_string(s.video_width)+"x"+std::to_string(s.video_height)+"  |  "+
+            std::to_string(s.stream_fps)+" fps"
+        : "Waiting for video";
+    text_caption(pixels,a,video,sx,stats.y+80,theme::text_dim);
+    text_caption(pixels,a,"Picture age: "+std::to_string(s.picture_age_ms)+" ms",sx,stats.y+113,theme::text_dim);
+    const std::string audio=!s.audio_enabled?"Audio: Off":s.mute_overlay_audio?"Audio muted in menu":
+        s.audio_active?"Audio: PCM 48 kHz  |  "+std::to_string(s.audio_fifo_ms)+" ms buffered":"Audio: Waiting";
+    text_caption(pixels,a,audio,sx,stats.y+146,theme::text_dim);
+    text_caption(pixels,a,"Video gaps: "+std::to_string(s.video_gaps),sx,stats.y+179,theme::text_dim);
+    text_caption(pixels,a,"Receive queue drops: "+std::to_string(s.media_queue_drops),sx,stats.y+212,theme::text_dim);
+    text_caption(pixels,a,"Fresh frame requests: "+std::to_string(s.picture_recoveries),sx,stats.y+245,theme::text_dim);
+    text_caption(pixels,a,"Decoder restarts: "+std::to_string(s.decoder_restarts),sx,stats.y+278,theme::text_dim);
+
+    row_panel(pixels,menu.x,menu.y,menu.width,menu.height,true);
+    const int center=menu.x+menu.width/2;
+    text_body(pixels,a,"Streaming Menu",menu.x+32,menu.y+16,theme::text);
+    for(unsigned i=0;i<overlay_item_count;++i) {
+        const int x=menu.x+32,y=menu.y+84+int(i)*65,w=menu.width-64,h=56;
+        row_panel(pixels,x,y,w,h,s.overlay_focus==i);
+        std::string label=overlay_labels[i];
+        if(i==4) label+=s.mute_overlay_audio?" muted":" on";
+        text_scaled(pixels,a,label,center-int(label.size())*13/2,y+8,theme::text,0.75f,64);
     }
-#else
-    for(std::size_t i=0;i<total;++i) pixels[i]=((pixels[i]>>1)&0x7f7f7f7fu)|0xff000000u;
-#endif
-    // Session stats.
-    blend_rectangle(pixels,40,36,625,154,theme::overlay_panel,215);
-    border_color(pixels,40,36,625,154,3,theme::panel_line);
-    text_caption(pixels,a,std::to_string(s.video_width)+"x"+std::to_string(s.video_height)+"  |  "+
-        std::to_string(s.stream_fps)+" fps  |  Picture age: "+
-        std::to_string(s.picture_age_ms)+" ms",64,58,theme::text_dim);
-    text_caption(pixels,a,s.audio_active?"Audio: PCM 48 kHz  |  FIFO "+std::to_string(s.audio_fifo_ms)+" ms":
-        (s.audio_enabled?"Audio: Waiting":"Audio: Off"),64,92,theme::text_dim);
-    text_caption(pixels,a,"Video gaps: "+std::to_string(s.video_gaps)+
-        "  |  Receive queue drops: "+std::to_string(s.media_queue_drops),64,126,theme::text_dim);
-    text_caption(pixels,a,"Fresh frame requests: "+std::to_string(s.picture_recoveries)+
-        "  |  Decoder restarts: "+std::to_string(s.decoder_restarts),64,157,theme::text_dim);
-    // Controls.
-    const int px=390,py=206,pw=500,ph=372;
-    blend_rectangle(pixels,px,py,pw,ph,theme::overlay_panel,230);
-    border_color(pixels,px,py,pw,ph,3,theme::selection);
-    text_center_body(pixels,a,"Streaming",px+pw/2,py+26,theme::text);
-    const char* labels[]={"Back to Steam","End Stream","Recover Picture","Resume"};
-    for(unsigned i=0;i<4;++i) {
-        const int bx=px+60,by=py+80+int(i)*63,bw=pw-120,bh=54;
-        const bool selected=s.overlay_focus==i;
-        gradient_rectangle(pixels,bx,by,bw,bh,selected?theme::accent:theme::card,
-            selected?theme::accent_dark:0xff0d3c66);
-        border_color(pixels,bx,by,bw,bh,3,selected?theme::selection:theme::panel_line);
-        text_center_body(pixels,a,labels[i],bx+bw/2,by+14,0xffffffff);
-    }
-    text_caption(pixels,a,"Back to Steam opens the PC library (PS).",px+64,py+339,theme::text_faint);
-    text_center_caption(pixels,a,"Touchpad or Circle: Close  |  X: Select",640,680,theme::text_dim);
+    text_center_caption(pixels,a,"Touchpad or Circle: Close  |  X: Select",center,menu.y+430,theme::text_dim);
 }
 } // namespace steamlink

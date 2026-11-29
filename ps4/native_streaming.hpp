@@ -88,6 +88,7 @@ public:
     // Requested audio codec (1 = Raw PCM, 0 = disabled); only used when the
     // host advertised it during negotiation.
     void set_audio_codec(std::uint32_t codec) { audio_requested_codec_ = codec; }
+    void set_audio_muted(bool muted) { __atomic_store_n(&audio_muted_, muted, __ATOMIC_RELEASE); }
     // True once the host ended the stream (StopVideoData/StopAudioData without
     // a restart, or the media connection went silent). The caller returns to
     // the menu and may keep the pairing.
@@ -281,6 +282,7 @@ private:
     static constexpr unsigned audio_latency_ceiling_frames_ = 1536; // ~32 ms
     steamlink::AudioFifo audio_fifo_{audio_fifo_frames_};
     volatile bool audio_thread_stop_ = false;
+    bool audio_muted_ = false;
     bool audio_thread_running_ = false;
     OrbisPthread audio_thread_{};
     std::uint64_t audio_packets_ = 0;

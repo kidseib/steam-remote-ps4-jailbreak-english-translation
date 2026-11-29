@@ -271,8 +271,7 @@ int main() {
         for(int x=steamlink::ui_scale_x(298);x<steamlink::ui_scale_x(448);++x)
             if(empty_pin[std::size_t(y)*steamlink::ui_width+x]!=with_pin[std::size_t(y)*steamlink::ui_width+x]) ++ink;
     check(ink>200,"PIN glyphs draw inside the first tile");
-    // The streaming overlay dims the picture and draws its controls without
-    // leaving the buffer.
+    // The overlay draws within two panels and leaves the surrounding video intact.
     std::vector<std::uint32_t> video(count,0xffffffffu);
     state.page=steamlink::UiPage::streaming;
     state.stream_overlay=true;
@@ -282,10 +281,20 @@ int main() {
         "recover picture keeps the overlay open");
     check(steamlink::ui_render(guarded.data()+1,count,a,state),
         "the overlay renders with no live video frame");
+    state.overlay_focus=0;
+    steamlink::ui_input(state,up);
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::overlay_audio_toggle &&
+          state.stream_overlay, "menu audio has its own action and keeps the overlay open");
+    auto audible=state;
+    audible.mute_overlay_audio=false;
+    check(!steamlink::ui_state_equal(state,audible),"changing menu audio redraws the overlay");
     steamlink::ui_render_overlay(video.data(),count,a,state);
-    check(video[0]==0xff7f7f7fu,"overlay dims the live picture by half");
-    check(video[std::size_t(steamlink::ui_scale_y(250))*steamlink::ui_width+
-          steamlink::ui_scale_x(640)]!=0xff7f7f7fu,"overlay panel is drawn");
+    check(video[0]==0xffffffffu,"overlay preserves video outside its panels");
+    for(const auto& region:steamlink::ui_overlay_regions) {
+        const auto first=std::size_t(steamlink::ui_scale_y(region.y))*steamlink::ui_width+
+            steamlink::ui_scale_x(region.x);
+        check(video[first]!=0xffffffffu,"overlay panel border is drawn");
+    }
     // Stage text follows the real negotiation state.
     state.session_ready=false; state.stream_pending=true; state.video_started=false;
     state.stream_fps=0;
