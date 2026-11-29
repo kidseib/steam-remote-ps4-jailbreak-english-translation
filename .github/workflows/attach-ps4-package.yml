@@ -1,0 +1,51 @@
+name: Attach verified PS4 package
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing English release tag with a matching package tag and published SHA-256
+        required: true
+        default: v1.0.40-en
+        type: string
+  push:
+    branches: [main]
+    paths: [.github/workflows/attach-ps4-package.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag || 'v1.0.40-en' }}
+    steps:
+      - name: Verify and attach package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-en$ ]]; then
+            echo "Expected an English release tag such as v1.0.40-en" >&2
+            exit 1
+          fi
+          package="SteamLinkPs4_${BASH_REMATCH[1]}.pkg"
+          release=$(gh release view "$RELEASE_TAG" --json body,assets)
+          if jq -e --arg package "$package" '.assets[] | select(.name == $package and .state == "uploaded")' <<< "$release" >/dev/null; then
+            echo "$package is already attached."
+            exit 0
+          fi
+          checksum=$(jq -r '.body' <<< "$release" |
+            sed -nE 's/^SHA-256 `([0-9a-f]{64})`\r?$/\1/p')
+          if [[ ! "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Release notes must contain exactly one SHA-256 checksum" >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/$GH_REPO/refs/tags/package-$RELEASE_TAG/$package" \
+            --output "$package"
+          printf '%s  %s\n' "$checksum" "$package" | sha256sum --check
+          gh release upload "$RELEASE_TAG" "$package"
