@@ -1,12 +1,12 @@
 {
   "application": "Steam Link PS4",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "model": "PS4 Slim",
   "firmware": "13.52",
   "goldhen": "v2.4b18.12",
   "sdk": "OpenOrbis",
   "hardware_validated": false,
-  "hardware_validation_scope": "Upstream 1.0.36 validated streaming on a physical PS4 Slim. The 1.0.37 English build has passed automated package verification only.",
+  "hardware_validation_scope": "Upstream 1.0.36 validated streaming on a physical PS4 Slim. The 1.0.38 English build has passed automated package verification only.",
   "features": {
     "discovery": "UDP 27036 broadcast and directed queries",
     "pairing": "4-digit PIN, RSA-2048 key escrow and X25519 key exchange",
@@ -20,6 +20,6 @@
   "package": {
     "content_id": "IV0000-STLQ00001_00-STEAMLINKPROBE00",
     "title_id": "STLQ00001",
-    "release_file": "SteamLinkPs4_1.0.37.pkg"
+    "release_file": "SteamLinkPs4_1.0.38.pkg"
   }
 }

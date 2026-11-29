@@ -44,24 +44,32 @@ void notify(const char* message) {
         sceKernelUsleep(100000);
     }
 }
-// The audio negotiation is a user setting (settings page) and persists in
-// /data/steamlink-options.txt; enabled by default.
 constexpr const char* options_path="/data/steamlink-options.txt";
-bool load_audio_option() {
+constexpr const char* options_temp_path="/data/steamlink-options.tmp";
+
+void load_options(steamlink::UiState& state) {
     FILE* file=std::fopen(options_path,"r");
-    if(!file) return true;
-    bool enabled=true;
+    if(!file) return;
     char line[64];
-    while(std::fgets(line,sizeof(line),file))
-        if(std::strncmp(line,"audio=",6)==0) enabled=line[6]!='0';
-    std::fclose(file);
-    return enabled;
-}
-void save_audio_option(bool enabled) {
-    if(FILE* file=std::fopen(options_path,"w")) {
-        std::fprintf(file,"audio=%d\n",enabled?1:0);
-        std::fclose(file);
+    while(std::fgets(line,sizeof(line),file)) {
+        line[std::strcspn(line,"\r\n")]='\0';
+        if(std::strcmp(line,"audio=0")==0) state.audio_enabled=false;
+        else if(std::strcmp(line,"audio=1")==0) state.audio_enabled=true;
+        else if(std::strcmp(line,"big_picture=0")==0) state.start_in_big_picture=false;
+        else if(std::strcmp(line,"big_picture=1")==0) state.start_in_big_picture=true;
     }
+    std::fclose(file);
+}
+
+bool save_options(const steamlink::UiState& state) {
+    FILE* file=std::fopen(options_temp_path,"w");
+    if(!file) return false;
+    const bool written=std::fprintf(file,"audio=%d\nbig_picture=%d\n",
+        state.audio_enabled?1:0,state.start_in_big_picture?1:0)>=0;
+    const bool closed=std::fclose(file)==0;
+    if(written && closed && std::rename(options_temp_path,options_path)==0) return true;
+    std::remove(options_temp_path);
+    return false;
 }
 }
 int main() {
@@ -85,7 +93,7 @@ int main() {
     }
     pairing.load_identity(log,sceKernelGetProcessTime());
     state.paired=pairing.paired();
-    state.audio_enabled=load_audio_option();
+    load_options(state);
     // The audio port belongs to the signed-in console user and follows the
     // settings toggle (Raw PCM codec 1 or audio disabled).
     streaming.set_audio_user(controller.user_id());
@@ -201,10 +209,14 @@ int main() {
             discovery.start_network_test(state);
             if(log) std::fprintf(log,"UI network test requested host=%s\n",state.hostname.c_str());
             break;
+        case steamlink::UiAction::big_picture_toggle:
+            state.start_in_big_picture=!state.start_in_big_picture;
+            if(!save_options(state)) notify("SteamLink: Could not save settings.");
+            break;
         case steamlink::UiAction::audio_toggle:
             state.audio_enabled=!state.audio_enabled;
             streaming.set_audio_codec(state.audio_enabled?1u:0u);
-            save_audio_option(state.audio_enabled);
+            if(!save_options(state)) notify("SteamLink: Could not save settings.");
             notify(state.audio_enabled?"SteamLink: Audio enabled (48 kHz PCM).":"SteamLink: Audio disabled.");
             if(log) std::fprintf(log,"UI audio toggled enabled=%d\n",state.audio_enabled?1:0);
             break;

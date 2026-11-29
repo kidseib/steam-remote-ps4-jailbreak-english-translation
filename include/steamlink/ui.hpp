@@ -48,6 +48,7 @@ enum class UiAction {
     stream_end,    // overlay: leave the session locally
     guide_pulse,   // overlay: open the Steam interface on the PC
     net_test,      // measure the LAN round trip to the selected host
+    big_picture_toggle,
     audio_toggle,  // enable/disable the Raw PCM audio negotiation
 };
 enum class PairStatus { idle, waiting, in_progress, success, failed, timeout };
@@ -99,6 +100,7 @@ struct UiState {
     unsigned video_queue = 0;
     // Audio status and settings.
     bool audio_enabled = true;
+    bool start_in_big_picture = true;
     bool audio_active = false;
     unsigned audio_fifo_ms = 0;
     unsigned audio_underflows = 0;

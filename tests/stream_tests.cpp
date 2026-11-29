@@ -270,6 +270,9 @@ int main() {
         std::uint64_t value = 0;
         check(varint_field(config, 2, value) && value == 1, "SetConfig selects Raw PCM audio");
         check(varint_field(config, 3, value) && value == 4, "SetConfig selects H264 video");
+        check(varint_field(config, 7, value) && value == 1 &&
+            varint_field(caps, 7, value) && value == 1,
+            "negotiated config and client caps request a host-rendered cursor");
         check(varint_field(client, 10, value) && value == 1, "client enables audio");
         check(varint_field(client, 12, value) && value == 2, "client requests stereo");
         check(varint_field(client, 20, value) && value == 1, "client flags uncompressed audio");

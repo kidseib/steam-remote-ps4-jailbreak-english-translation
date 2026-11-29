@@ -67,6 +67,13 @@ int main() {
     check(steamlink::ui_input(state,options)==steamlink::UiAction::none &&
           state.page==steamlink::UiPage::settings,
         "options opens settings");
+    check(state.start_in_big_picture,"Big Picture is enabled by default");
+    state.focus=6;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::big_picture_toggle,
+        "settings can toggle the startup mode");
+    auto desktop_settings=state;
+    desktop_settings.start_in_big_picture=false;
+    check(!steamlink::ui_state_equal(state,desktop_settings),"startup mode redraws settings");
     // Settings: cards open the computers/presets pages, audio toggles, rows act.
     state.focus=0;
     steamlink::ui_input(state,cross);

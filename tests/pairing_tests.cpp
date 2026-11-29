@@ -219,6 +219,16 @@ int main() {
     const auto version = steamlink::Bytes(streaming.device_version.begin(), streaming.device_version.end());
     check(std::search(streaming_body.begin(), streaming_body.end(), version.begin(), version.end()) != streaming_body.end(),
         "device version embedded");
+    auto desktop = streaming;
+    desktop.stream_desktop = true;
+    const auto desktop_body = steamlink::encode_streaming_request(desktop);
+    const auto mode_byte = std::mismatch(streaming_body.begin(), streaming_body.end(),
+        desktop_body.begin(), desktop_body.end());
+    check(mode_byte.first != streaming_body.end() && mode_byte.second != desktop_body.end() &&
+        mode_byte.first != streaming_body.begin() && mode_byte.first[-1] == 0x30 &&
+        *mode_byte.first == 0 && *mode_byte.second == 1 &&
+        std::equal(mode_byte.first + 1, streaming_body.end(), mode_byte.second + 1, desktop_body.end()),
+        "desktop startup changes only the stream_desktop flag");
     // The request reserves gamepad slots only for the diagnostic legacy path
     // (gamepad_count=1 + ReservedGamepad{controller_type=2}); the default
     // Remote HID path must not reserve anything.

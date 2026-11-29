@@ -380,6 +380,8 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
     append_field(config, 3, video_codec); // 4 = H.264 (NVENC), 1 = Raw NV12
     if (init.supports_remote_hid) append_field(config, 5, 1);
     if (init.supports_touch_input) append_field(config, 6, 1);
+    // Request the host-rendered pointer because PS4 has no client cursor layer.
+    append_field(config, 7, 1); // disable_client_cursor
 
     Bytes client;
     append_field(client, 1, 2); // balanced
@@ -396,6 +398,7 @@ Bytes stream_media_set_config(const StreamNegotiationInit& init, std::uint32_t w
     Bytes caps;
     append_bytes(caps, 1, Bytes(system_info.begin(), system_info.end()));
     append_field(caps, 3, 50000); append_field(caps, 4, 50000);
+    append_field(caps, 7, 1); // disable_client_cursor
     append_field(caps, 13, 1); append_field(caps, 13, 3);
     // Client audio capability: only the Raw PCM decoder is implemented, so
     // advertising Opus would make the host pick a codec we cannot decode.

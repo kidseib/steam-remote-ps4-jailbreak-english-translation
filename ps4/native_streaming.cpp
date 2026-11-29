@@ -326,8 +326,8 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     state.stream_pending = true;
     state.session_ready = false;
     state.stream_detail = "Request sent to the PC";
-    if (log) std::fprintf(log, "streaming started host=%s port=%u request_id=%u host_id=%llu\n",
-        host_.c_str(), unsigned(port_), request_id_,
+    if (log) std::fprintf(log, "streaming started host=%s port=%u request_id=%u desktop=%d host_id=%llu\n",
+        host_.c_str(), unsigned(port_), request_id_, state.start_in_big_picture ? 0 : 1,
         static_cast<unsigned long long>(host_client_id_));
     if (!send_request(log, state)) return false;
     ++sends_;
@@ -340,6 +340,7 @@ bool NativeStreaming::send_request(FILE* log, steamlink::UiState& state) {
     request.host_client_id = host_client_id_;
     request.device_version.clear(); // official request carries an empty string
     request.device_token = device_token_;
+    request.stream_desktop = !state.start_in_big_picture;
     // Only the diagnostic legacy path needs its controller slot reserved.
     request.gamepad_count = pad_transport_ == PadTransport::legacy_gamepad ? 1 : 0;
     const auto body = steamlink::encode_streaming_request(request);

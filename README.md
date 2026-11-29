@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current version is **1.0.37**.
+Current version is **1.0.38**.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Current version is **1.0.37**.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.37.pkg` from the Releases page.
+1. Download `SteamLinkPs4_1.0.38.pkg` from the Releases page.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -44,6 +44,9 @@ If the PC's network address changes, the client can still find it by name.
 | Open Settings | **Options** |
 | Switch the selected PC | **Square** |
 | Open the console menu | **PS** |
+
+In **Settings**, turn **Start in Big Picture** off to request a desktop stream
+instead. The setting applies the next time you start streaming.
 
 During streaming, the controller sends input to the game.
 
@@ -119,7 +122,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.37/video/`.
+written to `ps4/build/v1.0.38/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -127,7 +130,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.37.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.38.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout
