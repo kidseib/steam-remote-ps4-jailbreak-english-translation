@@ -247,16 +247,16 @@ int main() {
     // Stage text follows the real negotiation state.
     state.session_ready=false; state.stream_pending=true; state.video_started=false;
     state.stream_fps=0;
-    check(steamlink::ui_stage_text(state).find("Autorizando")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("Authorizing")!=std::string::npos,
         "stage text reports authorization");
     state.session_ready=true;
-    check(steamlink::ui_stage_text(state).find("Negociando")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("Negotiating")!=std::string::npos,
         "stage text reports negotiation");
     state.video_started=true;
-    check(steamlink::ui_stage_text(state).find("primeiro quadro")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("first video frame")!=std::string::npos,
         "stage text waits for the first frame");
     state.stream_fps=60;
-    check(steamlink::ui_stage_text(state).find("Recebendo")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("Receiving")!=std::string::npos,
         "stage text reports the running video");
     // The console menu only re-renders when a field the visible page draws
     // changed (ui_state_equal); this is what stops the static screen from
@@ -279,9 +279,9 @@ int main() {
             "the host list does not redraw the home screen");
         same=base; same.net_test=steamlink::NetTestState::good; same.net_test_ms=3;
         check(!steamlink::ui_state_equal(base,same),"network test change is visible on home");
-        same=base; same.notice="encerrada"; same.notice_bad=true;
+        same=base; same.notice="Streaming ended."; same.notice_bad=true;
         check(!steamlink::ui_state_equal(base,same),"notice change is visible on home");
-        same=base; same.hostname="OUTRO-PC";
+        same=base; same.hostname="OTHER-PC";
         check(!steamlink::ui_state_equal(base,same),"computer change is visible on home");
         same=base; same.paired=true;
         check(!steamlink::ui_state_equal(base,same),"pairing change is visible on home");
@@ -331,10 +331,10 @@ int main() {
         // The message page follows its own text only.
         base=ready_state();
         base.page=steamlink::UiPage::message;
-        base.message_title="Aviso"; base.message_body="texto";
+        base.message_title="Notice"; base.message_body="text";
         same=base; same.notice="outra";
         check(steamlink::ui_state_equal(base,same),"the home notice does not redraw the message page");
-        same=base; same.message_body="outro";
+        same=base; same.message_body="updated text";
         check(!steamlink::ui_state_equal(base,same),"message text change is visible");
     }
     std::cout<<"PASS: UI pages, navigation, audio toggle, overlay, honest states, PIN rendering and bounds\n";

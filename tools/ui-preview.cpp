@@ -46,7 +46,7 @@ int main(int argc,char** argv) {
     bool ok=true;
     {
         auto state=base;
-        state.notice="Pareado com STEAM-PC. X inicia a transmissao.";
+        state.notice="Paired with STEAM-PC. Press X to start streaming.";
         ok=ok && steamlink::ui_render(pixels.data(),pixels.size(),assets,state) && write("home");
     }
     {

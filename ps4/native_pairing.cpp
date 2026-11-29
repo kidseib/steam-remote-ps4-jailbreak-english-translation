@@ -125,7 +125,7 @@ bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::strin
     log_ = log;
     stop();
     if (identity_.serial.size() != 32 || identity_.device_id == 0) {
-        finish(state, steamlink::PairStatus::failed, "identidade indisponivel");
+        finish(state, steamlink::PairStatus::failed, "Device identity unavailable");
         return false;
     }
     host_ = host;
@@ -140,12 +140,12 @@ bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::strin
     // The client's ephemeral key exchange pair (GenerateAuthorizationPin).
     client_private_ = rng_.bytes(32);
     if (!steamlink::x25519_base(client_private_, client_public_)) {
-        finish(state, steamlink::PairStatus::failed, "par de chaves falhou");
+        finish(state, steamlink::PairStatus::failed, "Could not generate key pair");
         return false;
     }
     auth_key_ = steamlink::pairing_auth_key(client_public_, pin_);
     if (auth_key_.size() != 32) {
-        finish(state, steamlink::PairStatus::failed, "auth_key invalida");
+        finish(state, steamlink::PairStatus::failed, "Invalid authorization key");
         return false;
     }
     socket_ = reuse_socket;
@@ -153,14 +153,14 @@ bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::strin
         socket_ = sceNetSocket("steamlink-pairing", ORBIS_NET_AF_INET, ORBIS_NET_SOCK_DGRAM, 0);
     if (socket_ < 0) {
         if (log) std::fprintf(log, "pairing socket failed=%d\n", socket_);
-        finish(state, steamlink::PairStatus::failed, "socket de pareamento falhou");
+        finish(state, steamlink::PairStatus::failed, "Could not open pairing socket");
         return false;
     }
     if (reuse_socket < 0) {
         int enabled = 1;
         if (sceNetSetsockopt(socket_, SOL_SOCKET, 0x1200, &enabled, sizeof(enabled)) < 0) {
             if (log) std::fprintf(log, "pairing nonblocking setup failed\n");
-            finish(state, steamlink::PairStatus::failed, "configuracao de socket falhou");
+            finish(state, steamlink::PairStatus::failed, "Socket setup failed");
             return false;
         }
     }
@@ -200,7 +200,7 @@ bool NativePairing::send_request(FILE* log, steamlink::UiState& state) {
     if (encrypted.size() != 256 || token.size() != 32) {
         if (log) std::fprintf(log, "pairing request build failed rsa=%zu token=%zu\n",
             encrypted.size(), token.size());
-        finish(state, steamlink::PairStatus::failed, "pedido de pareamento invalido");
+        finish(state, steamlink::PairStatus::failed, "Invalid pairing request");
         return false;
     }
     if (log) std::fprintf(log, "pairing request rsa=%zuB token=%zuB auth_key=%zuB\n",
@@ -213,14 +213,14 @@ bool NativePairing::send_request(FILE* log, steamlink::UiState& state) {
     target.sin_port = sceNetHtons(port_);
     if (sceNetInetPton(ORBIS_NET_AF_INET, host_.c_str(), &target.sin_addr.s_addr) != 1) {
         if (log) std::fprintf(log, "pairing host address invalid: %s\n", host_.c_str());
-        finish(state, steamlink::PairStatus::failed, "endereco do PC invalido");
+        finish(state, steamlink::PairStatus::failed, "Invalid PC address");
         return false;
     }
     const auto sent = sceNetSendto(socket_, packet.data(), packet.size(), 0,
         reinterpret_cast<OrbisNetSockaddr*>(&target), sizeof(target));
     if (sent != static_cast<int>(packet.size())) {
         if (log) std::fprintf(log, "pairing send failed=%d\n", sent);
-        finish(state, steamlink::PairStatus::failed, "envio do pedido falhou");
+        finish(state, steamlink::PairStatus::failed, "Could not send the request");
         return false;
     }
     return true;
@@ -275,7 +275,7 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
                 if (log) std::fprintf(log, "pairing key exchange derived=%d confirm=%d persistent=%s\n",
                     derived ? 1 : 0, confirmed ? 1 : 0, steamlink::hex(persistent).c_str());
                 if (!derived) {
-                    finish(state, steamlink::PairStatus::failed, "troca de chaves falhou");
+                    finish(state, steamlink::PairStatus::failed, "Key exchange failed");
                     return;
                 }
                 paired_host_ = host_;
@@ -336,7 +336,7 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
     }
     if (now > deadline_) {
         if (log) std::fprintf(log, "pairing timed out sends=%u responded=%d\n", sends_, responded_ ? 1 : 0);
-        finish(state, steamlink::PairStatus::timeout, "sem resposta do PC");
+        finish(state, steamlink::PairStatus::timeout, "No response from the PC");
     }
 }
 void NativePairing::stop() {

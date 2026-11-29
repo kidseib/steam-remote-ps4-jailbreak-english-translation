@@ -76,7 +76,7 @@ public:
     // Local pad snapshot, forwarded to the host (Remote HID). Safe to call
     // every frame; reports are only sent when the state changes.
     void set_pad_state(const PadState& pad);
-    // Overlay "Voltar ao Steam": asserts Guide on the next few reports so the
+    // Overlay "Back to Steam": asserts Guide on the next few reports so the
     // host opens its Steam interface without a physical PS press.
     void request_guide_pulse() { pad_guide_pulse_ = 3; }
     // Console user that owns the audio output port (sceAudioOutOpen).

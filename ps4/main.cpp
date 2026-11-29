@@ -69,7 +69,7 @@ int main() {
     FILE* log=std::fopen("/data/steamlink-ui.log","w");
     if(log) { std::setvbuf(log,nullptr,_IONBF,0); std::fprintf(log,"SteamLink PS4 UI " STEAMLINK_BUILD_VERSION " initializing\n"); }
     Ps4Display display;
-    if(!display.initialize(log)) idle_after_error(log,"SteamLink: falha ao iniciar tela. Consulte /data/steamlink-ui.log.");
+    if(!display.initialize(log)) idle_after_error(log,"SteamLink: Could not initialize the display. See /data/steamlink-ui.log.");
     Ps4Controller controller;
     controller.initialize(log);
     steamlink::UiState state;
@@ -129,9 +129,9 @@ int main() {
         if(!streaming.start(log,state,state.address,state.host_port,pairing.persistent_key(),
                 pairing.device_id(),discovery.host_client_id(),pairing.request_id(),
                 sceKernelGetProcessTime(),pairing.take_socket())) {
-            notify("SteamLink: nao foi possivel iniciar a sessao de streaming.");
+            notify("SteamLink: Could not start the streaming session.");
             state.page=steamlink::UiPage::home;
-            state.notice="Nao foi possivel iniciar a transmissao.";
+            state.notice="Could not start streaming.";
             state.notice_bad=true;
         }
     };
@@ -205,14 +205,14 @@ int main() {
             state.audio_enabled=!state.audio_enabled;
             streaming.set_audio_codec(state.audio_enabled?1u:0u);
             save_audio_option(state.audio_enabled);
-            notify(state.audio_enabled?"SteamLink: audio ligado (PCM 48 kHz).":"SteamLink: audio desligado.");
+            notify(state.audio_enabled?"SteamLink: Audio enabled (48 kHz PCM).":"SteamLink: Audio disabled.");
             if(log) std::fprintf(log,"UI audio toggled enabled=%d\n",state.audio_enabled?1:0);
             break;
         case steamlink::UiAction::pair:
             ++pin_attempts;
             if(!pairing.start(log,state,state.address,state.host_port,
                     sceKernelGetProcessTime()+pin_attempts,discovery.take_socket())) {
-                notify("SteamLink: nao foi possivel iniciar o pareamento.");
+                notify("SteamLink: Could not start pairing.");
             }
             break;
         case steamlink::UiAction::pair_cancel:
@@ -235,13 +235,13 @@ int main() {
             state.stream_detail.clear();
             state.page=steamlink::UiPage::home;
             state.focus=0;
-            state.notice="Transmissao cancelada.";
+            state.notice="Streaming canceled.";
             state.notice_bad=false;
             if(log) std::fprintf(log,"UI streaming canceled\n");
             break;
         case steamlink::UiAction::stream_end:
-            notify("SteamLink: transmissao encerrada.");
-            leave_session("Transmissao encerrada.",false);
+            notify("SteamLink: Streaming ended.");
+            leave_session("Streaming ended.",false);
             if(log) std::fprintf(log,"UI streaming ended from the overlay\n");
             break;
         case steamlink::UiAction::guide_pulse:
@@ -270,8 +270,8 @@ int main() {
         // media connection went silent): back to the home screen, pairing kept.
         if(streaming.take_remote_ended()) {
             const auto detail=streaming.remote_end_detail();
-            notify("SteamLink: a transmissao foi encerrada pelo PC.");
-            leave_session(detail.empty()?"A transmissao foi encerrada pelo PC.":detail,false);
+            notify("SteamLink: The PC ended the stream.");
+            leave_session(detail.empty()?"The PC ended the stream.":detail,false);
             if(log) std::fprintf(log,"UI returned home: %s\n",detail.c_str());
         }
         // The local menu must never compete with the live video for the
@@ -285,7 +285,7 @@ int main() {
             state.video_started=false;
             state.stream_detail.clear();
             state.page=steamlink::UiPage::home;
-            state.notice="Transmissao encerrada.";
+            state.notice="Streaming ended.";
             state.notice_bad=false;
             restart_discovery();
             if(log) std::fprintf(log,"UI stream stopped: page left streaming while running\n");
@@ -294,13 +294,13 @@ int main() {
             if(pairing.matches_host(state.address,state.hostname)) {
                 pairing.clear_authorization(log);
                 state.paired=false;
-                notify("SteamLink: autorizacao expirada. Pareie novamente com o PC.");
-                leave_session("Autorizacao expirada; pareie novamente com o PC.",true);
+                notify("SteamLink: Authorization expired. Pair with the PC again.");
+                leave_session("Authorization expired. Pair with the PC again.",true);
             } else {
                 // The rejection came from a host this console never paired
                 // with: keep the stored key and let the user pair explicitly.
-                notify("SteamLink: este PC nao conhece o console. Pareie novamente.");
-                leave_session("Este PC nao esta autorizado; use X para parear.",true);
+                notify("SteamLink: This PC does not recognize the console. Pair again.");
+                leave_session("This PC is unauthorized. Press X to pair.",true);
                 if(log) std::fprintf(log,
                     "streaming unauthorized for non-paired host=%s hostname=%s; pairing kept\n",
                     state.address.c_str(),state.hostname.c_str());
@@ -311,15 +311,15 @@ int main() {
         if(state.pair_status!=last_pair_status) {
             last_pair_status=state.pair_status;
             if(state.pair_status==steamlink::PairStatus::success) {
-                notify("SteamLink: PS4 pareado! Iniciando a transmissao...");
+                notify("SteamLink: PS4 paired. Starting the stream...");
                 // The official client sends the streaming request right after
                 // the pairing confirmation; the host expects it promptly.
                 state.paired=true;
                 start_session();
             } else if(state.pair_status==steamlink::PairStatus::failed) {
-                notify("SteamLink: pareamento falhou. Veja /data/steamlink-ui.log");
+                notify("SteamLink: Pairing failed. See /data/steamlink-ui.log");
             } else if(state.pair_status==steamlink::PairStatus::timeout) {
-                notify("SteamLink: o PC nao respondeu ao pareamento.");
+                notify("SteamLink: The PC did not respond to the pairing request.");
             }
         }
         // Session -> connecting -> streaming transitions.
@@ -344,12 +344,12 @@ int main() {
                 if(log) std::fprintf(log,"UI first frame presented; entering the streaming page\n");
             }
         } else if(state.page==steamlink::UiPage::connecting || state.page==steamlink::UiPage::streaming) {
-            leave_session(state.stream_detail.empty()?"A transmissao nao foi iniciada.":state.stream_detail,true);
+            leave_session(state.stream_detail.empty()?"Streaming did not start.":state.stream_detail,true);
             if(log) std::fprintf(log,"UI session ended before video started\n");
         }
         if(state.session_ready!=last_session_ready) {
             last_session_ready=state.session_ready;
-            if(state.session_ready) notify("SteamLink: sessao iniciada! O PC esta transmitindo.");
+            if(state.session_ready) notify("SteamLink: The PC is now streaming.");
         }
         bool presented_now=false;
         unsigned video_slot=0;
@@ -401,7 +401,7 @@ int main() {
                         if(log && ui_present_failures<=5)
                             std::fprintf(log,"UI present failed count=%u\n",ui_present_failures);
                         if(ui_present_failures>=120)
-                            idle_after_error(log,"SteamLink: falha na apresentacao de tela. Consulte /data/steamlink-ui.log.");
+                            idle_after_error(log,"SteamLink: Could not present the screen. See /data/steamlink-ui.log.");
                     }
                 } else {
                     sceKernelUsleep(4000);
@@ -421,8 +421,8 @@ int main() {
             if(!quit_chord_start) quit_chord_start=now;
             else if(now-quit_chord_start>=900000ull) {
                 quit_chord_start=0;
-                notify("SteamLink: transmissao encerrada.");
-                leave_session("Transmissao encerrada.",false);
+                notify("SteamLink: Streaming ended.");
+                leave_session("Streaming ended.",false);
                 if(log) std::fprintf(log,"UI streaming canceled by pad chord\n");
             }
         } else {

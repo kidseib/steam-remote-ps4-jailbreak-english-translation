@@ -1,107 +1,105 @@
 # SteamLink PS4
 
-Cliente **Steam Remote Play** (homebrew) para **PS4 com GoldHEN**, escrito em
-C++17 sobre OpenOrbis. Instala como `.pkg`, faz pareamento por PIN com o PC e
-transmite o jogo em **1920x1080 a 60 fps** com **decodificação de vídeo por
-hardware**, **áudio PCM 48 kHz estéreo** e **DualShock 4** por Remote HID.
+A homebrew **Steam Remote Play** client for **PS4 with GoldHEN**, written in
+C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
+and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
+**48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Versão atual: **1.0.36**.
+Current version is **1.0.36**.
 
-## Requisitos
+## Requirements
 
-- PS4 (Slim, Fat ou Pro) com **GoldHEN** habilitado.
-- PC com **Steam** e **Remote Play** ligado (Steam → Configurações → Remote
-  Play → *Ativar Remote Play*), na mesma rede local do console.
-- Um DualShock 4 conectado ao PS4.
+- PS4 (Slim, original, or Pro) with **GoldHEN** enabled.
+- A PC running **Steam** on the same local network as the console. Go to
+  **Steam > Settings > Remote Play** and turn on **Enable Remote Play**.
+- A DualShock 4 connected to the PS4.
 
-## Instalação
+## Installation
 
-1. Baixe `SteamLinkPs4_1.0.36.pkg` na página de Releases.
-2. Instale o pacote pelo instalador de PKG do GoldHEN.
-3. Abra **Steam Link PS4** no menu do console.
+1. Download `SteamLinkPs4_1.0.36.pkg` from the Releases page.
+2. Install the package using the GoldHEN PKG installer.
+3. Open **Steam Link PS4** from the console menu.
 
-O PC aparece automaticamente na tela inicial. Se houver mais de um PC com Steam
-na rede, use **Quadrado** para alternar e **X** para escolher.
+Your PC appears automatically on the home screen. If more than one PC on
+the network is running Steam, press **Square** to cycle through the PCs and
+**X** to confirm your selection.
 
-## Primeiro uso (pareamento)
+## Pairing for the first time
 
-1. Na tela inicial, selecione o PC e confirme.
-2. O PC mostra um **PIN de 4 dígitos**.
-3. Digite o PIN no console com o DualShock e confirme.
+1. On the home screen, select your PC and press **X**.
+2. On your PC, open **Steam > Settings > Remote Play** and select **Pair Steam Link**.
+3. In Steam, enter the **four-digit PIN** displayed on the PS4.
 
-O pareamento é feito uma única vez por PC. Depois disso a transmissão inicia
-direto. Se o PC trocar de endereço na rede, o cliente continua encontrando-o
-pelo nome.
+Pairing is required once per PC. After pairing, streaming starts automatically.
+If the PC's network address changes, the client can still find it by name.
 
-## Controles
+## Controls
 
-| Ação | Botão |
+| Action | Button |
 | --- | --- |
-| Navegar | Direcional / analógico esquerdo |
-| Selecionar | **X** |
-| Voltar | **Círculo** |
-| Procurar o PC novamente | **Triângulo** |
-| Abrir Configurações | **Options** |
-| Trocar o PC selecionado | **Quadrado** |
-| Menu do console | **PS** |
+| Navigate | D-pad or left stick |
+| Select | **X** |
+| Go back | **Circle** |
+| Scan for PCs again | **Triangle** |
+| Open Settings | **Options** |
+| Switch the selected PC | **Square** |
+| Open the console menu | **PS** |
 
-Durante a transmissão o controle pertence ao jogo. Para abrir o menu local do
-cliente:
+During streaming, the controller sends input to the game.
 
-- **Toque no touchpad**: abre o overlay com *Voltar ao Steam*, *Encerrar
-  transmissão* e *Continuar*.
-- **Options + touchpad por ~1 segundo**: encerra a transmissão de emergência.
-- **Fechar o aplicativo pelo menu do PS4** encerra tudo de forma ordenada
-  (threads, áudio, vídeo e rede são liberados antes da saída).
+- **Tap the touchpad** to open the overlay with **Back to Steam**, **End Stream**,
+  and **Resume**.
+- **Hold Options + touchpad for about one second** to end the stream.
+- **Close the app from the PS4 menu** to shut down the threads and release audio,
+  video, and network resources.
 
-## Recursos
+## Features
 
-- Descoberta automática de PCs com Steam na rede local (UDP 27036).
-- Pareamento por PIN com escrow RSA-2048 e troca de chaves X25519.
-- Vídeo H.264 1080p60 decodificado por hardware (`sceVideodec2`), sem
-  reescalonamento.
-- Áudio **Raw PCM 48 kHz estéreo** (`sceAudioOut`), com buffer de ~21 ms para
-  manter o som sincronizado com a imagem.
-- Interface no estilo Steam Link: home, computadores, pareamento, presets,
-  configurações, avançado, tela de conexão e overlay durante o jogo.
-- Retorno automático à tela inicial quando o PC encerra a transmissão, com nova
-  busca de PCs.
-- Áudio pode ser ligado/desligado em **Configurações** (a escolha é mantida
-  entre as execuções).
+- Automatic discovery of PCs running Steam on the local network (UDP 27036).
+- PIN pairing with RSA-2048 key escrow and X25519 key exchange.
+- Native H.264 1080p60 video with hardware decoding via `sceVideodec2`.
+- **48 kHz stereo Raw PCM audio** via `sceAudioOut` with a roughly 21 ms buffer
+  to keep sound in sync with video.
+- Steam Link-style interface with a home screen, computer list, pairing,
+  streaming presets, settings, advanced settings, a connection screen, and an
+  in-game overlay.
+- Automatic return to the home screen and a fresh scan when the PC ends the stream.
+- An audio toggle in **Settings** that is saved between runs.
 
-## Limites conhecidos
+## Known limits
 
-- Resolução máxima 1920x1080 a 60 fps.
-- Áudio sem compressão (PCM); codecs com perda não são usados.
-- Requer o PC com Remote Play ativo e o console pareado.
-- O aplicativo é de uso pessoal/educacional, sem vínculo com a Valve ou a Sony.
+- Maximum resolution is 1920x1080 at 60 fps.
+- Audio uses uncompressed PCM.
+- The PC must have Remote Play enabled and be paired with the console.
+- The app is for personal and educational use and is independent of Valve and Sony.
 
-## Diagnóstico
+## Diagnostics
 
-O cliente grava arquivos em `/data` no PS4. Para reportar um problema, envie:
+The client writes logs to `/data` on the PS4. Include these files when
+reporting an issue.
 
-- `/data/steamlink-ui.log` — inicialização, sessão, áudio, encerramento;
-- `/data/steamlink-discovery.log` — descoberta e pareamento.
+- `/data/steamlink-ui.log` covers startup, the session, audio, and shutdown.
+- `/data/steamlink-discovery.log` covers discovery and pairing.
 
-Para conferir uma execução de áudio:
+Run the log checker to review audio from a session.
 
 ```sh
-node tools/audio-log-check.mjs /caminho/steamlink-ui.log
+node tools/audio-log-check.mjs /path/to/steamlink-ui.log
 ```
 
-O verificador aponta, passo a passo, a negociação do codec, a abertura do
-`sceAudioOut`, o pré-buffer, o fluxo contínuo e o encerramento.
+The checker reports codec negotiation, `sceAudioOut` initialization,
+prebuffering, continuous playback, and shutdown.
 
-## Compilar
+## Building
 
-### Requisitos
+### Requirements
 
 - Node.js 22+
 - [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
-- LLVM Clang 18 e LLD 18
-- Zig (apenas para as ferramentas de PC)
+- LLVM Clang 18 and LLD 18
+- Zig (for PC tools only)
 
-### Testes e ferramentas de PC
+### PC tools and tests
 
 ```powershell
 npm install
@@ -109,40 +107,40 @@ npm run build
 npm test
 ```
 
-### Pacote do PS4
+### PS4 package
 
 ```powershell
-$env:OO_PS4_TOOLCHAIN = 'C:\caminho\OpenOrbis\PS4Toolchain'
-$env:CLANG = 'C:\caminho\LLVM\bin\clang.exe'
-$env:LLD = 'C:\caminho\LLVM\bin\ld.lld.exe'
+$env:OO_PS4_TOOLCHAIN = 'C:\path\to\OpenOrbis\PS4Toolchain'
+$env:CLANG = 'C:\path\to\LLVM\bin\clang.exe'
+$env:LLD = 'C:\path\to\LLVM\bin\ld.lld.exe'
 npm run package:ps4
 npm run verify:ps4
 ```
 
-`npm run verify:ps4` valida assinaturas e layout do PKG, compara byte a byte os
-módulos e assets extraídos e confirma o ícone. O resultado fica em
-`ps4/build/v1.0.36/video/`.
+`npm run verify:ps4` validates package signatures and layout, compares the
+extracted modules and assets byte for byte, and checks the icon. Output is
+written to `ps4/build/v1.0.36/video/`.
 
-Em Linux/WSL, a receita equivalente usa `make -C ps4 pkg` e `make -C ps4 verify`.
+On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
-### Nomes dos arquivos
+### Package filenames
 
-O PKG interno mantém o **Content ID** exigido pelo PS4
-(`IV0000-STLQ00001_00-STEAMLINKPROBE00`), o que permite atualizar por cima da
-instalação existente. O arquivo publicado na release usa o nome do projeto e a
-versão: `SteamLinkPs4_1.0.36.pkg` (cópia byte a byte do PKG validado).
+The internal PKG uses the PS4 content ID
+`IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
+installation. The release file `SteamLinkPs4_1.0.36.pkg` is a byte-for-byte copy
+of the validated PKG.
 
-## Estrutura do repositório
+## Repository layout
 
 ```text
-include/steamlink/   protocolo, sessão de mídia, UI e áudio (portável)
-src/                 descoberta, pareamento, criptografia, UI e CLI de PC
-ps4/                 cliente para PS4: VideoOut, áudio, decoder, pads e descoberta
-tests/               testes de host (protocolo, UI, mídia, áudio, criptografia)
-scripts/             build, empacotamento e verificação do PKG
-tools/               verificador de log de áudio e preview da interface
+include/steamlink/   Portable protocol, media session, UI, and audio
+src/                 Discovery, pairing, cryptography, UI, and PC CLI
+ps4/                 PS4 client: VideoOut, audio, decoder, controllers, and discovery
+tests/               Host tests for protocol, UI, media, audio, and cryptography
+scripts/             Build, packaging, and PKG verification
+tools/               Audio log checker and UI preview
 ```
 
-## Licença
+## License
 
-MIT. Consulte `LICENSE`.
+MIT. See `LICENSE`.

@@ -28,10 +28,10 @@ enum class UiPage {
     computers,   // discovery animation and the list of Steam PCs
     pairing,     // big PIN, instructions and pairing state
     settings,    // computer / streaming / audio cards + rows
-    presets,     // Padrao / 1080p aprimorado / 4K aprimorado cards
+    presets,     // Standard / Enhanced 1080p / Enhanced 4K cards
     advanced,    // read-only list of the real streaming parameters
     help,        // connection and controller help
-    connecting,  // "Conectando ao computador..." with real stages
+    connecting,  // "Connecting to your computer..." with real stages
     streaming,   // live video (plus the local overlay)
     message,     // friendly notice (unavailable preset, stream ended, ...)
 };

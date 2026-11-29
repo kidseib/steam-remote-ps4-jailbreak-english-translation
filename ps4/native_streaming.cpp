@@ -172,7 +172,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     log_ = log;
     stop();
     if (persistent_key.size() != 32) {
-        finish(state, "PC nao pareado");
+        finish(state, "PC is not paired");
         return false;
     }
     persistent_key_ = persistent_key;
@@ -186,7 +186,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     request_id_ = request_id ? request_id : rng_.next();
     device_token_ = steamlink::build_device_token(device_id, persistent_key_);
     if (device_token_.size() != 32) {
-        finish(state, "token do dispositivo invalido");
+        finish(state, "Invalid device token");
         return false;
     }
     // Reuse the pairing socket so the host sees the same source address it
@@ -196,14 +196,14 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
         socket_ = sceNetSocket("steamlink-streaming", ORBIS_NET_AF_INET, ORBIS_NET_SOCK_DGRAM, 0);
     if (socket_ < 0) {
         if (log) std::fprintf(log, "streaming socket failed=%d\n", socket_);
-        finish(state, "socket de streaming falhou");
+        finish(state, "Could not open streaming socket");
         return false;
     }
     if (reuse_socket < 0) {
         int enabled = 1;
         if (sceNetSetsockopt(socket_, SOL_SOCKET, 0x1200, &enabled, sizeof(enabled)) < 0) {
             if (log) std::fprintf(log, "streaming nonblocking setup failed\n");
-            finish(state, "configuracao de socket falhou");
+            finish(state, "Socket setup failed");
             return false;
         }
     }
@@ -325,7 +325,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     stream_port_ = 0;
     state.stream_pending = true;
     state.session_ready = false;
-    state.stream_detail = "pedido enviado ao PC";
+    state.stream_detail = "Request sent to the PC";
     if (log) std::fprintf(log, "streaming started host=%s port=%u request_id=%u host_id=%llu\n",
         host_.c_str(), unsigned(port_), request_id_,
         static_cast<unsigned long long>(host_client_id_));
@@ -344,7 +344,7 @@ bool NativeStreaming::send_request(FILE* log, steamlink::UiState& state) {
     request.gamepad_count = pad_transport_ == PadTransport::legacy_gamepad ? 1 : 0;
     const auto body = steamlink::encode_streaming_request(request);
     if (body.empty()) {
-        finish(state, "pedido de streaming invalido");
+        finish(state, "Invalid streaming request");
         return false;
     }
     const auto packet = steamlink::encode_packet(client_id_, 5, instance_, body);
@@ -353,14 +353,14 @@ bool NativeStreaming::send_request(FILE* log, steamlink::UiState& state) {
     target.sin_family = ORBIS_NET_AF_INET;
     target.sin_port = sceNetHtons(port_);
     if (sceNetInetPton(ORBIS_NET_AF_INET, host_.c_str(), &target.sin_addr.s_addr) != 1) {
-        finish(state, "endereco do PC invalido");
+        finish(state, "Invalid PC address");
         return false;
     }
     const auto sent = sceNetSendto(socket_, packet.data(), packet.size(), 0,
         reinterpret_cast<OrbisNetSockaddr*>(&target), sizeof(target));
     if (sent != static_cast<int>(packet.size())) {
         if (log) std::fprintf(log, "streaming send failed=%d\n", sent);
-        finish(state, "envio do pedido falhou");
+        finish(state, "Could not send the request");
         return false;
     }
     if (log) std::fprintf(log, "streaming request sent bytes=%zu token=%zuB\n", packet.size(), device_token_.size());
@@ -395,21 +395,21 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
                         session_key_)) {
                     if (log) std::fprintf(log, "streaming session key decrypt failed (%zuB)\n",
                         response.encrypted_session_key.size());
-                    finish(state, "session key nao decifrou");
+                    finish(state, "Could not decrypt session key");
                     return;
                 }
                 stream_port_ = response.port;
                 stream_transport_ = response.transport;
                 ready_ = true;
                 state.session_ready = true;
-                state.stream_detail = "porta " + std::to_string(stream_port_) + " transporte " +
+                state.stream_detail = "Port " + std::to_string(stream_port_) + " transport " +
                     (stream_transport_ == 4 ? std::string("SDR") : std::string("UDP"));
                 if (log) std::fprintf(log, "streaming session key ready (%zuB) port=%u transport=%u\n",
                     session_key_.size(), stream_port_, stream_transport_);
                 continue;
             }
             if (response.result == 5) {
-                state.stream_detail = "o PC esta preparando a transmissao";
+                state.stream_detail = "The PC is preparing the stream";
                 continue;
             }
             if (response.result == 1) unauthorized_ = true;
@@ -420,7 +420,7 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
             steamlink::StreamingProgress progress;
             if (steamlink::decode_streaming_progress(packet.body, progress, error)) {
                 const int percent = static_cast<int>(progress.progress * 100.0f + 0.5f);
-                state.stream_detail = "o PC esta preparando a transmissao (" + std::to_string(percent) + "%)";
+                state.stream_detail = "The PC is preparing the stream (" + std::to_string(percent) + "%)";
             }
             continue;
         }
@@ -462,18 +462,18 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
     }
     if (now > deadline_) {
         if (log) std::fprintf(log, "streaming timed out sends=%u\n", sends_);
-        finish(state, "sem resposta do PC");
+        finish(state, "No response from the PC");
     }
 }
 void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     if (stream_transport_ == 4) {
         // CStreamClient::BConnect(4) constructs CStreamTransportSDR rather
         // than CStreamTransportUDP. An IP/port datagram cannot initiate SDR.
-        state.stream_detail = "transporte SDR remoto requer sinalizacao Steam";
+        state.stream_detail = "Remote SDR transport requires Steam signaling";
         return;
     }
     if (stream_transport_ != 1) {
-        state.stream_detail = "transporte de midia ainda nao suportado";
+        state.stream_detail = "Unsupported media transport";
         return;
     }
     if (media_reconnect_requested_) {
@@ -810,7 +810,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                             video_channel_, video_codec_, video_width_, video_height_,
                             video.colorspace, video.codec_data.size());
                         if (video_codec_ == 4 && !start_video_decoder(log))
-                            state.stream_detail = "decoder de video indisponivel";
+                            state.stream_detail = "Video decoder unavailable";
                     }
                 } else if (id == steamlink::StreamControl::stop_video_data) {
                     // The host stops and restarts video when the user changes
@@ -953,14 +953,14 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     // is gone. Both end the session so the UI can return to the menu.
     if (video_stop_us_ && now - video_stop_us_ >= 8000000ull) {
         remote_ended_ = true;
-        remote_end_detail_ = "a transmissao foi encerrada pelo computador";
+        remote_end_detail_ = "The PC ended the stream";
         if (log) std::fprintf(log, "media video stopped for 8s; ending session\n");
         stop();
         return;
     }
     if (media_first_rx_us_ && now - media_last_rx_us_ >= 10000000ull) {
         remote_ended_ = true;
-        remote_end_detail_ = "conexao com o PC perdida";
+        remote_end_detail_ = "Connection to the PC lost";
         if (log) std::fprintf(log, "media silent for 10s; ending session\n");
         stop();
         return;
@@ -1031,24 +1031,24 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     // Low-latency presentation: the video thread decodes and converts the
     // newest complete frame; here only the on-screen detail text is updated.
     if (video_frame_serial_)
-        state.stream_detail = (video_codec_ == 4 ? "video H264 " : "video Raw NV12 ") +
+        state.stream_detail = (video_codec_ == 4 ? "H.264 video " : "Raw NV12 video ") +
             std::to_string(video_width_) + "x" + std::to_string(video_height_) +
             " - frame " + std::to_string(video_frame_serial_);
     else if (video_channel_)
-        state.stream_detail = "video iniciado: codec " + std::to_string(video_codec_) + " - aguardando frame";
+        state.stream_detail = "Video started: codec " + std::to_string(video_codec_) + " - waiting for a frame";
     else if (media_negotiation_complete_)
-        state.stream_detail = "negociacao concluida - aguardando video";
+        state.stream_detail = "Negotiation complete - waiting for video";
     else if (media_negotiation_seen_)
-        state.stream_detail = "porta " + std::to_string(stream_port_) + " - negociacao de midia recebida";
+        state.stream_detail = "Port " + std::to_string(stream_port_) + " - media negotiation received";
     else if (media_auth_response_)
-        state.stream_detail = "porta " + std::to_string(stream_port_) + " - resposta de autenticacao recebida";
+        state.stream_detail = "Port " + std::to_string(stream_port_) + " - authentication response received";
     else if (media_server_handshake_)
-        state.stream_detail = "porta " + std::to_string(stream_port_) + " - handshake confirmado";
+        state.stream_detail = "Port " + std::to_string(stream_port_) + " - handshake confirmed";
     else if (media_connected_)
-        state.stream_detail = "porta " + std::to_string(stream_port_) + " - conexao de midia confirmada";
+        state.stream_detail = "Port " + std::to_string(stream_port_) + " - media connection confirmed";
     else if (media_replies_ > 0)
-        state.stream_detail = "porta " + std::to_string(stream_port_) + " - midia: " +
-            std::to_string(media_replies_) + " respostas do PC";
+        state.stream_detail = "Port " + std::to_string(stream_port_) + " - media: " +
+            std::to_string(media_replies_) + " replies from the PC";
     if (media_negotiation_complete_) {
         if (pad_transport_ == PadTransport::legacy_gamepad) send_gamepad_messages(log, now);
         else if (remote_hid_negotiated_) send_remote_hid_messages(log, now);
@@ -2733,8 +2733,8 @@ void NativeStreaming::control_retransmit_tick(FILE* log, steamlink::UiState& sta
     if (media_negotiation_complete_ && control_window_.full() && age >= stall_us &&
         now - control_last_reconnect_us_ >= reconnect_interval_us &&
         control_reconnects_ < reconnect_limit) {
-        state.stream_detail = "controle sem resposta - reconectando";
-        request_media_reconnect(log, "host nao confirma o canal de controle");
+        state.stream_detail = "Control channel unresponsive - reconnecting";
+        request_media_reconnect(log, "Host is not acknowledging control messages");
         return;
     }
     if (age < retransmit_timeout_us) return;

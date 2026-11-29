@@ -349,12 +349,12 @@ void pin_tile(std::uint32_t* p,const UiAssets& a,int x,int y,int box,char digit)
 }
 std::string pair_status_text(const UiState& s) {
     switch (s.pair_status) {
-    case PairStatus::idle: return "Preparando pareamento...";
-    case PairStatus::waiting: return "Aguardando codigo...";
-    case PairStatus::in_progress: return "O PC esta pedindo confirmacao. Digite o PIN no Steam.";
-    case PairStatus::success: return "Pareado com sucesso!";
-    case PairStatus::failed: return "Falhou: " + s.pair_detail;
-    case PairStatus::timeout: return "Tempo esgotado. Verifique o PIN e tente novamente.";
+    case PairStatus::idle: return "Preparing to pair...";
+    case PairStatus::waiting: return "Waiting for PIN...";
+    case PairStatus::in_progress: return "Enter the PIN in Steam on your PC.";
+    case PairStatus::success: return "Pairing successful!";
+    case PairStatus::failed: return "Pairing failed: " + s.pair_detail;
+    case PairStatus::timeout: return "Timed out. Check the PIN and try again.";
     }
     return {};
 }
@@ -368,13 +368,13 @@ std::uint32_t pair_status_color(const UiState& s) {
 }
 std::string net_test_value(const UiState& s) {
     switch (s.net_test) {
-    case NetTestState::running: return "Testando...";
-    case NetTestState::good: return "Boa conexao (" + std::to_string(s.net_test_ms) + " ms)";
-    case NetTestState::limited: return "Conexao limitada (" + std::to_string(s.net_test_ms) + " ms)";
-    case NetTestState::bad: return "Conexao ruim (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::running: return "Testing...";
+    case NetTestState::good: return "Good connection (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::limited: return "Limited connection (" + std::to_string(s.net_test_ms) + " ms)";
+    case NetTestState::bad: return "Poor connection (" + std::to_string(s.net_test_ms) + " ms)";
     case NetTestState::idle: break;
     }
-    return s.host_found ? "Mede o tempo de resposta do PC" : "Nenhum PC selecionado";
+    return s.host_found ? "Measures PC response time" : "No PC selected";
 }
 std::uint32_t net_test_color(const UiState& s) {
     switch (s.net_test) {
@@ -489,20 +489,20 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         if((pressed&left) && s.focus<3) s.focus=(s.focus+2)%3;
         if(pressed&cross) {
             if(s.focus==1) {
-                s.message_title="1080p aprimorado";
-                s.message_body="Este preset ja esta ativo: 1920x1080 a 60 fps com 30 Mbit/s e audio PCM 48 kHz.";
+                s.message_title="Enhanced 1080p";
+                s.message_body="This preset is active: 1920x1080 at 60 fps, 30 Mbit/s, with 48 kHz PCM audio.";
                 s.page=UiPage::message;
                 return UiAction::none;
             }
             if(s.focus==0) {
-                s.message_title="Preset Padrao indisponivel";
-                s.message_body="Este cliente transmite em 1080p60 nativo. Perfis reduzidos nao estao disponiveis.";
+                s.message_title="Standard preset unavailable";
+                s.message_body="This client streams at native 1080p60. Lower-resolution presets are unavailable.";
                 s.page=UiPage::message;
                 return UiAction::none;
             }
             if(s.focus==2) {
-                s.message_title="4K aprimorado nao suportado";
-                s.message_body="O PS4 e o decoder atual suportam ate 1920x1080 a 60 fps.";
+                s.message_title="Enhanced 4K is unsupported";
+                s.message_body="The PS4 and the current decoder support up to 1920x1080 at 60 fps.";
                 s.page=UiPage::message;
                 return UiAction::none;
             }
@@ -603,39 +603,39 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
 }
 
 std::string ui_stage_text(const UiState& s) {
-    if(s.video_started && s.stream_fps>0) return "Recebendo o video do PC";
-    if(s.video_started) return "Video negociado; aguardando o primeiro quadro";
-    if(s.session_ready) return "Negociando video e audio";
-    if(s.stream_pending) return "Autorizando a sessao com o PC";
-    return s.stream_detail.empty() ? "Preparando a conexao" : s.stream_detail;
+    if(s.video_started && s.stream_fps>0) return "Receiving video from the PC";
+    if(s.video_started) return "Waiting for first video frame";
+    if(s.session_ready) return "Negotiating video and audio";
+    if(s.stream_pending) return "Authorizing the session with the PC";
+    return s.stream_detail.empty() ? "Preparing to connect" : s.stream_detail;
 }
 
 // ---- Pages -----------------------------------------------------------------
 namespace {
 void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     text_title(p,a,"Steam Link",64,38,theme::text);
-    text_caption(p,a,"Transmita jogos do seu computador com o Steam",66,124,theme::text_dim);
+    text_caption(p,a,"Stream Steam games from your PC",66,124,theme::text_dim);
     // Hero action: the single most important element of the screen.
     const int hero_x=64,hero_y=170,hero_w=330,hero_h=286;
     gradient_rectangle(p,hero_x,hero_y,hero_w,hero_h,theme::accent,theme::accent_dark);
     border_color(p,hero_x,hero_y,hero_w,hero_h,3,s.focus==0?theme::selection:0xff8fd8ff);
     circle(p,hero_x+hero_w/2,hero_y+92,40,0xffffffff);
     triangle_right(p,hero_x+hero_w/2-14,hero_y+92-22,30,44,theme::accent);
-    text_center_body(p,a,"Comecar a jogar",hero_x+hero_w/2,hero_y+180,0xffffffff);
-    text_center_caption(p,a,s.paired?"PC pareado":"Primeiro acesso",hero_x+hero_w/2,hero_y+222,0xffe6f4ff);
+    text_center_body(p,a,"Start Playing",hero_x+hero_w/2,hero_y+180,0xffffffff);
+    text_center_caption(p,a,s.paired?"PC paired":"First-time setup",hero_x+hero_w/2,hero_y+222,0xffe6f4ff);
     // Status rows.
     const int rx=460,rw=756,rh=96;
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
     const RowInfo rows[3]={
-        {"Computador",
-            s.host_found?s.hostname:(s.searching?"Procurando...":"Nenhum PC encontrado"),
+        {"Computer",
+            s.host_found?s.hostname:(s.searching?"Searching...":"No PC found"),
             s.host_found?theme::ok:(s.searching?theme::warn:theme::off)},
-        {"Controle",
-            s.controller_connected?"DualShock 4 pronto":"Conecte um controle",
+        {"Controller",
+            s.controller_connected?"DualShock 4 ready":"Connect a controller",
             s.controller_connected?theme::ok:theme::off},
-        {"Conexao",
-            s.host_found?(s.net_test==NetTestState::good?"Boa conexao ("+std::to_string(s.net_test_ms)+" ms)":
-                "PC respondeu na LAN"):(s.searching?"Procurando computadores":"Sem conexao"),
+        {"Connection",
+            s.host_found?(s.net_test==NetTestState::good?"Good connection ("+std::to_string(s.net_test_ms)+" ms)":
+                "PC responded on the LAN"):(s.searching?"Searching for computers":"No connection"),
             s.host_found?theme::ok:(s.searching?theme::warn:theme::off)},
     };
     for(unsigned i=0;i<3;++i) {
@@ -651,9 +651,9 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     if(!s.notice.empty())
         notice_strip(p,a,s.notice,s.notice_bad?theme::error:theme::ok);
     else if(s.paired)
-        text_caption(p,a,"Pareado com "+s.hostname+". X inicia a transmissao.",64,566,theme::text_faint);
+        text_caption(p,a,"Paired with "+s.hostname+". Press X to start streaming.",64,566,theme::text_faint);
     else if(s.host_found)
-        text_caption(p,a,"X inicia o pareamento com "+s.hostname+".",64,566,theme::text_faint);
+        text_caption(p,a,"Press X to pair with "+s.hostname+".",64,566,theme::text_faint);
     // Settings and help buttons.
     for(unsigned i=0;i<2;++i) {
         const int cx=i==0?1128:1216,cy=74;
@@ -666,11 +666,11 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             text_center_body(p,a,"?",cx-7,cy-14,theme::text);
         }
     }
-    footer_hint(p,a,"X: selecionar  |  Direcional: navegar  |  Quadrado: trocar de PC  |  Triangulo: buscar  |  Options: configuracoes");
+    footer_hint(p,a,"X: Select  |  D-pad: Navigate  |  Square: Switch PC  |  Triangle: Scan  |  Options: Settings");
 }
 
 void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Computadores","Selecione um computador com Steam");
+    page_header(p,a,"Computers","Select a computer running Steam");
     if(s.searching) {
         const int cx=640;
         icon_monitor(p,cx-40,236,80,theme::text);
@@ -679,9 +679,9 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             const bool lit=(i+s.tick)%3==0;
             circle(p,cx,330+int(i)*20,6,lit?theme::selection:0xff2c5f88);
         }
-        text_center_body(p,a,"Buscando computadores rodando o Steam...",cx,566,theme::text);
-        text_center_caption(p,a,"Busca de rede: "+std::to_string(s.queries)+"/10",cx,606,theme::text_faint);
-        footer_hint(p,a,"Triangulo: buscar novamente  |  Circulo: voltar");
+        text_center_body(p,a,"Searching for PCs running Steam...",cx,566,theme::text);
+        text_center_caption(p,a,"Network scan: "+std::to_string(s.queries)+"/10",cx,606,theme::text_faint);
+        footer_hint(p,a,"Triangle: Rescan  |  Circle: Back");
         return;
     }
     if(s.host_count) {
@@ -700,8 +700,8 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             icon_monitor(p,100,y+36,44,theme::text);
             text_body(p,a,name,176,y+20,theme::text,28);
             text_caption(p,a,address,178,y+64,theme::text_dim);
-            text_caption(p,a,paired_row?"Pareado com este console":
-                (advertised?"Remote Play habilitado":"Remote Play desabilitado"),
+            text_caption(p,a,paired_row?"Paired with this console":
+                (advertised?"Remote Play enabled":"Remote Play disabled"),
                 178,y+90,paired_row?theme::ok:theme::text_faint);
             status_dot(p,600,y+62,paired_row?theme::ok:(advertised?theme::warn:theme::off));
         }
@@ -711,48 +711,48 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             const int y=166+int(i)*84;
             const bool selected=s.focus==s.host_count+i;
             row_panel(p,ax,y,aw,76,selected);
-            text_body(p,a,i==0?"Teste de rede":"Buscar novamente",ax+24,y+10,theme::text);
-            text_caption(p,a,i==0?net_test_value(s):"Reinicia a descoberta na LAN",ax+26,y+44,
+            text_body(p,a,i==0?"Network Test":"Rescan",ax+24,y+10,theme::text);
+            text_caption(p,a,i==0?net_test_value(s):"Restarts LAN discovery",ax+26,y+44,
                 i==0?net_test_color(s):theme::text_faint);
             icon_chevron_right(p,ax+aw-40,y+26,24,theme::text_dim);
         }
         if(s.net_test==NetTestState::running) draw_spinner(p,s,1200,134,16);
-        footer_hint(p,a,"X: selecionar  |  Direcional: navegar  |  Circulo: voltar");
+        footer_hint(p,a,"X: Select  |  D-pad: Navigate  |  Circle: Back");
         return;
     }
-    text_center_body(p,a,"Nenhum computador encontrado",640,300,theme::text);
-    text_center_caption(p,a,"Verifique se o Steam esta aberto no PC e o Remote Play ativado.",640,344,theme::text_dim);
+    text_center_body(p,a,"No computers found",640,300,theme::text);
+    text_center_caption(p,a,"Make sure Steam is running on your PC and Remote Play is enabled.",640,344,theme::text_dim);
     const bool selected=s.focus==0;
     row_panel(p,64,430,1152,64,selected);
-    text_body(p,a,"Buscar novamente",88,442,theme::text);
-    text_caption(p,a,"Repete a busca na rede local",90,472,theme::text_faint);
+    text_body(p,a,"Rescan",88,442,theme::text);
+    text_caption(p,a,"Scans the local network again",90,472,theme::text_faint);
     icon_chevron_right(p,1176,450,24,theme::text_dim);
-    footer_hint(p,a,"X: buscar  |  Circulo: voltar");
+    footer_hint(p,a,"X: Scan  |  Circle: Back");
 }
 
 void render_pairing(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Pareamento",s.hostname.empty()?"Parear com o computador":"Parear com "+s.hostname);
+    page_header(p,a,"Pairing",s.hostname.empty()?"Pair with your computer":"Pair with "+s.hostname);
     const int box=150,gap=28;
     const int total=4*box+3*gap;
     const int first_x=(ui_design_width-total)/2;
     const int box_y=206;
     for(unsigned i=0;i<4;++i)
         pin_tile(p,a,first_x+int(i)*(box+gap),box_y,box,s.pin.size()>i?s.pin[i]:'\0');
-    text_center_caption(p,a,"1. Acesse o Steam e clique em Parear Steam Link",640,404,theme::text_dim);
-    text_center_caption(p,a,"2. Clique em Parear Steam Link",640,432,theme::text_dim);
-    text_center_caption(p,a,"3. Informe o codigo acima para continuar",640,460,theme::text_dim);
+    text_center_caption(p,a,"1. On your PC, open Steam > Settings > Remote Play",640,404,theme::text_dim);
+    text_center_caption(p,a,"2. Select Pair Steam Link",640,432,theme::text_dim);
+    text_center_caption(p,a,"3. Enter the PIN above in Steam",640,460,theme::text_dim);
     text_center_body(p,a,pair_status_text(s),640,510,pair_status_color(s));
     if(s.pair_status==PairStatus::in_progress) draw_spinner(p,s,640,568,22);
-    footer_hint(p,a,"X: reenviar pedido  |  Circulo: cancelar");
+    footer_hint(p,a,"X: Resend request  |  Circle: Cancel");
 }
 
 void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Configuracoes","Ajustes do Steam Link PS4");
+    page_header(p,a,"Settings","Steam Link PS4 settings");
     struct CardInfo { const char* label; std::string value; int icon; };
     const CardInfo cards[3]={
-        {"Computador",s.host_found?s.hostname:"Nenhum PC",0},
-        {"Transmissao","1080p aprimorado",1},
-        {"Audio",s.audio_enabled?(s.audio_active?"PCM 48 kHz ativo":"PCM 48 kHz"):"Desligado",2},
+        {"Computer",s.host_found?s.hostname:"No PC",0},
+        {"Streaming","Enhanced 1080p",1},
+        {"Audio",s.audio_enabled?(s.audio_active?"48 kHz PCM active":"PCM 48 kHz"):"Off",2},
     };
     for(unsigned i=0;i<3;++i) {
         const int x=64+int(i)*320,y=166;
@@ -768,9 +768,9 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     }
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
     const RowInfo rows[3]={
-        {"Teste de rede",net_test_value(s),net_test_color(s)},
-        {"Informacoes de desempenho",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":"1080p60  |  H.264  |  30 Mbit/s",theme::text_dim},
-        {"Ajuda","Conexao, controle e audio",theme::text_dim},
+        {"Network Test",net_test_value(s),net_test_color(s)},
+        {"Performance Info",s.stream_fps?std::to_string(s.stream_fps)+" fps  |  "+std::to_string(s.input_latency_ms)+" ms":"1080p60  |  H.264  |  30 Mbit/s",theme::text_dim},
+        {"Help","Connection, controller, and audio",theme::text_dim},
     };
     for(unsigned i=0;i<3;++i) {
         const int y=396+int(i)*70;
@@ -780,16 +780,16 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+20,rows[i].color);
         icon_chevron_right(p,1176,y+18,24,theme::text_dim);
     }
-    footer_hint(p,a,"X: abrir  |  Circulo: voltar");
+    footer_hint(p,a,"X: Open  |  Circle: Back");
 }
 
 void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Configuracoes de transmissao","Preset de qualidade do streaming");
+    page_header(p,a,"Streaming Settings","Streaming quality preset");
     struct PresetInfo { const char* label; const char* line1; const char* line2; bool active; bool available; };
     const PresetInfo presets[3]={
-        {"Padrao","Indisponivel","Perfil fixo 1080p60",false,false},
-        {"1080p aprimorado","1920x1080  |  60 fps","30 Mbit/s  |  H.264",true,true},
-        {"4K aprimorado","Nao suportado","PS4: maximo 1080p",false,false},
+        {"Standard","Unavailable","Fixed 1080p60 profile",false,false},
+        {"Enhanced 1080p","1920x1080  |  60 fps","30 Mbit/s  |  H.264",true,true},
+        {"Enhanced 4K","Unsupported","PS4: Up to 1080p",false,false},
     };
     for(unsigned i=0;i<3;++i) {
         const int x=64+int(i)*320,y=166;
@@ -802,8 +802,8 @@ void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         if(presets[i].active) icon_check(p,x+252,y+18,28,theme::ok);
     }
     const RowInfo rows[2]={
-        {"Personalizar","Resolucao, codec, audio e entrada",theme::text_dim},
-        {"Teste de rede",net_test_value(s),net_test_color(s)},
+        {"Customize","Resolution, codec, audio, and input",theme::text_dim},
+        {"Network Test",net_test_value(s),net_test_color(s)},
     };
     for(unsigned i=0;i<2;++i) {
         const int y=444+int(i)*70;
@@ -813,25 +813,25 @@ void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+20,rows[i].color);
         icon_chevron_right(p,1176,y+18,24,theme::text_dim);
     }
-    footer_hint(p,a,"X: abrir  |  Circulo: voltar");
+    footer_hint(p,a,"X: Open  |  Circle: Back");
 }
 
 void render_advanced(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Configuracoes avancadas","Valores reais da sessao");
+    page_header(p,a,"Advanced Settings","Current session values");
     const std::string rows[12][2]={
-        {"Resolucao","1920x1080"},
-        {"Taxa de quadros","60 fps"},
+        {"Resolution","1920x1080"},
+        {"Frame rate","60 fps"},
         {"Bitrate","30 Mbit/s"},
-        {"Codec de video","H.264 (hardware)"},
-        {"Decodificacao por hardware","Sim (sceVideodec2)"},
-        {"Audio",s.audio_enabled?(s.audio_active?"PCM 48 kHz estereo ativo":"PCM 48 kHz estereo"):"Desligado"},
-        {"Audio sem compressao",s.audio_enabled?"Sim":"-"},
-        {"Entrada","Remote HID (DualShock 4)"},
-        {"Conexao","UDP direta na LAN"},
-        {"Buffer de audio",s.audio_active?std::to_string(s.audio_fifo_ms)+" ms":"aguardando a sessao"},
-        {"Latencia de entrada",s.input_latency_ms?std::to_string(s.input_latency_ms)+" ms":"sem sessao ativa"},
-        {"Pacotes de audio",s.audio_packets?std::to_string(s.audio_packets)+" pacotes ("+
-            std::to_string(s.audio_underflows)+" falhas)":"sem sessao ativa"},
+        {"Video codec","H.264 (hardware)"},
+        {"Hardware decoding","Yes (sceVideodec2)"},
+        {"Audio",s.audio_enabled?(s.audio_active?"48 kHz stereo PCM active":"48 kHz stereo PCM"):"Off"},
+        {"Uncompressed audio",s.audio_enabled?"Yes":"-"},
+        {"Input","Remote HID (DualShock 4)"},
+        {"Connection","Direct UDP over LAN"},
+        {"Audio buffer",s.audio_active?std::to_string(s.audio_fifo_ms)+" ms":"Waiting for session"},
+        {"Input latency",s.input_latency_ms?std::to_string(s.input_latency_ms)+" ms":"No active session"},
+        {"Audio packets",s.audio_packets?std::to_string(s.audio_packets)+" packets ("+
+            std::to_string(s.audio_underflows)+" underruns)":"No active session"},
     };
     constexpr unsigned total=12,visible=10;
     const unsigned first=s.focus>=visible?s.focus-visible+1:0;
@@ -842,38 +842,38 @@ void render_advanced(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_body(p,a,rows[i][0],88,y+7,theme::text,48);
         text_caption(p,a,rows[i][1],1216-width_caption(rows[i][1])-28,y+15,theme::text_dim);
     }
-    footer_hint(p,a,"Direcional: navegar  |  Circulo: voltar");
+    footer_hint(p,a,"D-pad: Navigate  |  Circle: Back");
 }
 
 void render_help(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Ajuda","Como conectar e jogar");
+    page_header(p,a,"Help","How to connect and play");
     const std::string lines[9]={
-        "PC e PS4 precisam estar na mesma rede local.",
-        "No PC: Steam > Configuracoes > Remote Play > Ativar Remote Play.",
-        "Video: H.264 1080p a 60 fps com decodificacao por hardware.",
-        "Audio: PCM 48 kHz estereo na saida principal do console.",
-        "Controle: DualShock 4 enviado ao PC pelo Remote HID.",
-        "Toque no touchpad durante o jogo para abrir o menu local.",
-        "Options + Touchpad por 1 segundo encerra a transmissao.",
-        "PS abre a interface do Steam no PC (trocar de jogo).",
-        s.hostname.empty()?"Nenhum computador pareado ainda.":
-            "Computador pareado: "+s.hostname+" ("+s.address+")",
+        "Connect your PC and PS4 to the same local network.",
+        "On your PC: Steam > Settings > Remote Play > Enable Remote Play.",
+        "Video: Hardware-decoded H.264 at 1080p and 60 fps.",
+        "Audio: 48 kHz stereo PCM through the console's main output.",
+        "Controller: DualShock 4 input goes to the PC over Remote HID.",
+        "Tap the touchpad during play to open the overlay.",
+        "Hold Options + touchpad for 1 second to end the stream.",
+        "Press PS to open Steam on your PC and switch games.",
+        s.hostname.empty()?"No computer paired yet.":
+            "Paired computer: "+s.hostname+" ("+s.address+")",
     };
     for(unsigned i=0;i<9;++i)
         text_caption(p,a,lines[i],88,168+int(i)*42,theme::text_dim);
-    footer_hint(p,a,"Circulo: voltar");
+    footer_hint(p,a,"Circle: Back");
 }
 
 void render_connecting(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Conectando ao computador...",s.hostname);
+    page_header(p,a,"Connecting to your computer...",s.hostname);
     draw_spinner(p,s,640,258,38);
     text_center_body(p,a,ui_stage_text(s),640,344,theme::text);
     struct Step { const char* label; bool done; };
     const Step steps[4]={
-        {"Autorizacao aceita",s.session_ready},
-        {"Midia negociada",s.video_started},
-        {"Video recebido",s.stream_fps>0},
-        {"Audio ativo",s.audio_active},
+        {"Authorization accepted",s.session_ready},
+        {"Media negotiated",s.video_started},
+        {"Video received",s.stream_fps>0},
+        {"Audio active",s.audio_active},
     };
     for(unsigned i=0;i<4;++i) {
         const int y=418+int(i)*44;
@@ -881,23 +881,23 @@ void render_connecting(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         else ring(p,533,y+13,9,3,theme::off);
         text_body(p,a,steps[i].label,576,y-2,steps[i].done?theme::text:theme::text_dim);
     }
-    footer_hint(p,a,"Circulo: cancelar");
+    footer_hint(p,a,"Circle: Cancel");
 }
 
 void render_message(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,s.message_title.empty()?"Aviso":s.message_title,"");
+    page_header(p,a,s.message_title.empty()?"Notice":s.message_title,"");
     row_panel(p,64,206,1152,300,false);
-    const auto lines=wrap(s.message_body.empty()?"Sem detalhes.":s.message_body,96);
+    const auto lines=wrap(s.message_body.empty()?"No details.":s.message_body,96);
     for(unsigned i=0;i<lines.size() && i<6;++i)
         text_caption(p,a,lines[i],96,244+int(i)*34,theme::text_dim);
-    footer_hint(p,a,"Circulo: voltar");
+    footer_hint(p,a,"Circle: Back");
 }
 
 void render_streaming_page(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     rectangle(p,0,0,ui_design_width,ui_design_height,0xff061b2e);
-    text_center_body(p,a,"Transmissao em andamento",640,320,theme::text);
+    text_center_body(p,a,"Streaming in progress",640,320,theme::text);
     text_center_caption(p,a,ui_stage_text(s),640,372,theme::text_dim);
-    footer_hint(p,a,"Touchpad: menu local  |  Options + Touchpad: encerrar");
+    footer_hint(p,a,"Touchpad: Open overlay  |  Options + Touchpad: End stream");
 }
 } // namespace
 
@@ -946,15 +946,15 @@ void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a
     border_color(pixels,40,36,560,132,3,theme::panel_line);
     text_caption(pixels,a,"1920x1080  |  60 fps  |  H.264  |  30 Mbit/s",64,58,theme::text_dim);
     text_caption(pixels,a,s.audio_active?"Audio: PCM 48 kHz  |  FIFO "+std::to_string(s.audio_fifo_ms)+" ms":
-        (s.audio_enabled?"Audio: aguardando":"Audio: desligado"),64,92,theme::text_dim);
-    text_caption(pixels,a,"Latencia: "+std::to_string(s.input_latency_ms)+" ms  |  Quadros: "+
-        std::to_string(s.stream_fps)+" fps  |  Fila: "+std::to_string(s.video_queue),64,126,theme::text_dim);
+        (s.audio_enabled?"Audio: Waiting":"Audio: Off"),64,92,theme::text_dim);
+    text_caption(pixels,a,"Latency: "+std::to_string(s.input_latency_ms)+" ms  |  Video: "+
+        std::to_string(s.stream_fps)+" fps  |  Queue: "+std::to_string(s.video_queue),64,126,theme::text_dim);
     // Controls.
     const int px=390,py=196,pw=500,ph=330;
     blend_rectangle(pixels,px,py,pw,ph,theme::overlay_panel,230);
     border_color(pixels,px,py,pw,ph,3,theme::selection);
-    text_center_body(pixels,a,"Transmissao",px+pw/2,py+26,theme::text);
-    const char* labels[3]={"Voltar ao Steam","Encerrar transmissao","Continuar"};
+    text_center_body(pixels,a,"Streaming",px+pw/2,py+26,theme::text);
+    const char* labels[3]={"Back to Steam","End Stream","Resume"};
     for(unsigned i=0;i<3;++i) {
         const int bx=px+60,by=py+80+int(i)*74,bw=pw-120,bh=60;
         const bool selected=s.overlay_focus==i;
@@ -963,7 +963,7 @@ void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a
         border_color(pixels,bx,by,bw,bh,3,selected?theme::selection:theme::panel_line);
         text_center_body(pixels,a,labels[i],bx+bw/2,by+14,0xffffffff);
     }
-    text_caption(pixels,a,"Voltar ao Steam abre a biblioteca no PC (PS).",px+64,py+296,theme::text_faint);
-    text_center_caption(pixels,a,"Touchpad ou Circulo: fechar  |  X: selecionar",640,680,theme::text_dim);
+    text_caption(pixels,a,"Back to Steam opens the PC library (PS).",px+64,py+296,theme::text_faint);
+    text_center_caption(pixels,a,"Touchpad or Circle: Close  |  X: Select",640,680,theme::text_dim);
 }
 } // namespace steamlink

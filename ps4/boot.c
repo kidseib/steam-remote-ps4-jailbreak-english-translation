@@ -21,17 +21,17 @@ static void notify(const char* message) {
 
 int main(void) {
     static const char marker[] = "SteamLink boot test " STEAMLINK_BUILD_VERSION ": main reached; no streaming or network attempted.\n";
-    notify("SteamLink Boot Test " STEAMLINK_BUILD_VERSION ": aplicativo iniciou. Aguarde 10 segundos.");
+    notify("SteamLink Boot Test " STEAMLINK_BUILD_VERSION ": The app started. Wait 10 seconds.");
     const int fd = sceKernelOpen("/data/steamlink-boot.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
         sceKernelWrite(fd, marker, sizeof(marker)-1);
     } else {
-        notify("SteamLink Boot Test: iniciou, mas nao conseguiu gravar /data/steamlink-boot.log");
+        notify("SteamLink Boot Test: The app started but could not write to /data/steamlink-boot.log");
     }
     sceKernelUsleep(10 * 1000000);
     static const char completed[] = "ten-second wait finished; staying alive for manual close.\n";
     if (fd >= 0) sceKernelWrite(fd, completed, sizeof(completed)-1);
-    notify("SteamLink Boot Test " STEAMLINK_BUILD_VERSION ": espera concluida. Feche pelo menu do PS4.");
+    notify("SteamLink Boot Test " STEAMLINK_BUILD_VERSION ": Boot test complete. Close the app from the PS4 menu.");
     // Bounded log heartbeats prove the guest keeps executing after the wait.
     // Close the log after ten heartbeats; leave the application idle, not spinning.
     for (unsigned i = 0; i < 10; ++i) {
