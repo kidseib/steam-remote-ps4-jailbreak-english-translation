@@ -35,6 +35,17 @@ enum class UiPage {
     streaming,   // live video (plus the local overlay)
     message,     // friendly notice (unavailable preset, stream ended, ...)
 };
+class UiNavigationRepeat {
+public:
+    std::uint32_t update(std::uint32_t pressed, std::uint32_t held,
+                         std::uint8_t stick_x, std::uint8_t stick_y,
+                         bool enabled, std::uint64_t now_us);
+
+private:
+    std::uint32_t direction_ = 0;
+    std::uint64_t repeat_at_us_ = 0;
+};
+
 enum class UiAction {
     none,
     rescan,        // start discovery again

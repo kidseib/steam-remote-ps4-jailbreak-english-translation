@@ -178,13 +178,18 @@ int main() {
     unsigned ui_present_failures=0;
     std::uint64_t quit_chord_start=0;
     steamlink::TouchpadMouse touchpad;
+    steamlink::UiNavigationRepeat navigation;
     for(;;) {
         // The console asked the application to quit: leave the loop so the
         // ordered shutdown below runs and main() returns 0.
         if(terminate_requested) break;
         steamlink::StreamPadState pad_state{};
         steamlink::TouchContact contact;
-        const auto pressed=controller.poll(state.controller_connected,&pad_state,&contact);
+        const auto pad_pressed=controller.poll(state.controller_connected,&pad_state,&contact);
+        const auto input_now=sceKernelGetProcessTime();
+        const bool local_menu=state.page!=steamlink::UiPage::streaming || state.stream_overlay;
+        const auto pressed=navigation.update(pad_pressed,pad_state.buttons,
+            pad_state.lx,pad_state.ly,local_menu && state.controller_connected,input_now);
         // While the local overlay is open the game receives a neutral pad, so
         // navigating the menu never reaches it. Otherwise the full pad state is
         // forwarded (NativeStreaming only transmits changes).
@@ -198,10 +203,9 @@ int main() {
         const auto action=steamlink::ui_input(state,pressed);
         const bool mouse_enabled=state.page==steamlink::UiPage::streaming &&
             !state.stream_overlay && state.touchpad_mouse!=0;
-        const auto mouse_now=sceKernelGetProcessTime();
-        const auto motion=touchpad.update(contact,mouse_now,mouse_enabled,
+        const auto motion=touchpad.update(contact,input_now,mouse_enabled,
             (pad_state.buttons&0x100000u)!=0,state.touchpad_mouse==1?45:85);
-        streaming.update_mouse(log,motion.dx,motion.dy,motion.tap,mouse_enabled,mouse_now);
+        streaming.update_mouse(log,motion.dx,motion.dy,motion.tap,mouse_enabled,input_now);
         switch(action) {
         case steamlink::UiAction::rescan:
             restart_discovery();
@@ -535,7 +539,7 @@ int main() {
     // physical run: if the log stops before "shutdown complete" the console
     // killed the process instead of asking for a clean exit.
     if(log) std::fprintf(log,"shutdown requested signal=%d frames=%u\n",terminate_signal,frame);
-    streaming.stop();
+    streaming.stop(false);
     if(log) std::fprintf(log,"shutdown streaming complete\n");
     pairing.stop();
     discovery.shutdown();

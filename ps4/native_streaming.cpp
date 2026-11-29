@@ -488,6 +488,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         cursor_ = {};
         mouse_dx_ = mouse_dy_ = 0;
         host_activity_ = 0;
+        stop_media_receiver();
         if (media_socket_ >= 0) sceNetSocketClose(media_socket_);
         media_socket_ = -1;
         if (log) std::fprintf(log, "media reconnect: connection dropped, rebuilding\n");
@@ -499,7 +500,12 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
             return;
         }
         int enabled = 1;
-        sceNetSetsockopt(media_socket_, SOL_SOCKET, 0x1200, &enabled, sizeof(enabled));
+        const auto nonblocking = sceNetSetsockopt(media_socket_, SOL_SOCKET, 0x1200, &enabled, sizeof(enabled));
+        if (nonblocking < 0) {
+            if (log) std::fprintf(log, "media socket nonblocking setup failed=%d\n", nonblocking);
+            finish(state, "Could not configure the media socket");
+            return;
+        }
         // The PS4 rejects an oversized request instead of clamping it. Try
         // progressively smaller buffers and retain the largest accepted one.
         int requested_receive_buffer = 0;
@@ -568,13 +574,13 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         pad_revision_sent_ = 0;
         pad_repeat_remaining_ = 0;
         pad_last_report_us_ = 0;
+        stop_video_decoder();
         video_channel_ = video_codec_ = video_width_ = video_height_ = 0;
         raw_video_.clear(); raw_video_message_.clear(); video_pending_fragments_.clear();
         raw_video_offset_ = 0; raw_video_synced_ = true;
         video_message_active_ = false;
         video_frame_pending_ = false; video_frames_received_ = 0;
         video_packet_gaps_ = 0;
-        stop_video_decoder();
     for (unsigned i = 0; i < display_slot_max_; ++i)
         display_slot_state_[i] = i < display_slot_count_ ? slot_free : slot_count_invalid;
     display_ready_slot_ = slot_count_invalid;
@@ -1485,15 +1491,17 @@ bool NativeStreaming::start_audio_output(FILE* log) {
     return true;
 }
 
-void NativeStreaming::stop_audio_output() {
+void NativeStreaming::stop_audio_output(bool drain) {
     __atomic_store_n(&audio_thread_stop_, true, __ATOMIC_RELEASE);
     if (audio_thread_running_) {
+        if (log_) std::fprintf(log_, "audio shutdown: waiting for output thread\n");
         scePthreadJoin(audio_thread_, nullptr);
         audio_thread_running_ = false;
     }
     if (audio_handle_ >= 0) {
-        // NULL waits for the queued blocks to finish before the port closes.
-        sceAudioOutOutput(audio_handle_, nullptr);
+        // A console close does not need to play the remaining queued audio.
+        if (log_) std::fprintf(log_, "audio shutdown: closing output port drain=%d\n", drain ? 1 : 0);
+        if (drain) sceAudioOutOutput(audio_handle_, nullptr);
         const auto closed = sceAudioOutClose(audio_handle_);
         if (log_) std::fprintf(log_,
             "audio output closed=%d user=%d packets=%llu underflows=%llu overruns=%llu gaps=%llu\n",
@@ -2575,15 +2583,18 @@ bool NativeStreaming::start_video_decoder(FILE* log) {
 void NativeStreaming::stop_video_decoder() {
     __atomic_store_n(&video_thread_stop_, true, __ATOMIC_RELEASE);
     if (video_thread_running_) {
+        if (log_) std::fprintf(log_, "video shutdown: waiting for decoder thread\n");
         scePthreadJoin(video_thread_, nullptr);
         video_thread_running_ = false;
     }
     if (video_convert_thread_running_) {
         // The worker exits on its own after finishing the frame in flight.
+        if (log_) std::fprintf(log_, "video shutdown: waiting for conversion thread\n");
         scePthreadJoin(video_convert_thread_, nullptr);
         video_convert_thread_running_ = false;
     }
     if (video_decoder_ready_) {
+        if (log_) std::fprintf(log_, "video shutdown: deleting hardware decoder\n");
         const auto deleted = sceVideodec2DeleteDecoder(g_video_decoder2);
         if (log_) std::fprintf(log_, "video decoder delete=%d\n", deleted);
         g_video_decoder2 = nullptr;
@@ -2858,6 +2869,7 @@ bool NativeStreaming::start_media_receiver(FILE* log) {
 void NativeStreaming::stop_media_receiver() {
     if (media_receiver_running_) {
         __atomic_store_n(&media_receiver_stop_, true, __ATOMIC_RELEASE);
+        if (log_) std::fprintf(log_, "media shutdown: waiting for receiver thread\n");
         scePthreadJoin(media_receiver_thread_, nullptr);
     }
     media_receiver_running_ = false;
@@ -2922,7 +2934,7 @@ int NativeStreaming::receive_media_packet(std::uint8_t* destination, std::size_t
         return -1;
     return count;
 }
-void NativeStreaming::stop() {
+void NativeStreaming::stop(bool drain_audio) {
     cursor_ = {};
     mouse_dx_ = mouse_dy_ = 0;
     mouse_last_send_us_ = 0;
@@ -2936,10 +2948,12 @@ void NativeStreaming::stop() {
     }
     if (socket_ >= 0) sceNetSocketClose(socket_);
     socket_ = -1;
+    // Signal workers before joining so their shutdown can run in parallel.
+    __atomic_store_n(&audio_thread_stop_, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&video_thread_stop_, true, __ATOMIC_RELEASE);
     stop_media_receiver();
-    // Audio is torn down before the sockets so the output thread never spins
-    // on a FIFO that the media thread can no longer feed.
-    stop_audio_output();
+    stop_audio_output(drain_audio);
+    stop_video_decoder();
     audio_channel_ = audio_codec_ = 0;
     audio_sample_rate_ = audio_channels_ = 0;
     audio_output_started_ = false;
@@ -2976,7 +2990,6 @@ void NativeStreaming::stop() {
     raw_video_synced_ = true; video_packet_gaps_ = 0;
     video_message_active_ = false; video_frame_pending_ = false; video_frames_received_ = 0;
     video_frame_serial_ = 0;
-    stop_video_decoder();
     display_ready_slot_ = slot_count_invalid;
     display_shown_slot_ = slot_count_invalid;
     video_au_write_ = video_au_read_ = 0;

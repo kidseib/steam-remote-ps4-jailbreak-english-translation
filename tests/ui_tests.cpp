@@ -30,6 +30,18 @@ static steamlink::UiState ready_state() {
 int main() {
     constexpr std::uint32_t options=0x0008,up=0x0010,right=0x0020,down=0x0040,left=0x0080,
         triangle=0x1000,circle_button=0x2000,cross=0x4000,square=0x8000,touchpad=0x100000;
+    steamlink::UiNavigationRepeat navigation;
+    check(navigation.update(down,down,128,128,true,1000)==down, "D-pad moves on first press");
+    check(navigation.update(0,down,128,128,true,360999)==0, "D-pad waits before repeating");
+    check(navigation.update(0,down,128,128,true,361000)==down, "held D-pad repeats");
+    check(navigation.update(0,down,128,128,true,500999)==0, "repeats are spaced apart");
+    check(navigation.update(0,down,128,128,true,501000)==down, "D-pad keeps repeating");
+    check(navigation.update(0,0,130,130,true,502000)==0, "release and stick drift stop navigation");
+    check(navigation.update(0,0,128,8,true,503000)==up, "left stick moves on first tilt");
+    check(navigation.update(0,0,128,8,true,863000)==up, "held left stick repeats");
+    check(navigation.update(0,down,128,255,false,1003000)==0, "gameplay does not synthesize navigation");
+    check(navigation.update(cross,0,128,128,false,1004000)==cross, "gameplay preserves button presses");
+
     steamlink::UiState state=ready_state();
     // Home: the hero action starts pairing when the PC is not paired yet.
     state.focus=0;

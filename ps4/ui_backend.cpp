@@ -266,10 +266,14 @@ void Ps4Display::shutdown() {
     // per vsync) so nothing is in flight when the port disappears.
     for(unsigned attempt=0;attempt<60 && sceVideoOutIsFlipPending(video_)>0;++attempt)
         sceKernelUsleep(1000);
+    if(log_) std::fprintf(log_,"display shutdown: unregistering buffers\n");
     const auto unregistered=sceVideoOutUnregisterBuffers(video_,0);
+    if(log_) std::fprintf(log_,"display shutdown: closing port unregister=%d\n",unregistered);
     const auto closed=sceVideoOutClose(video_);
     video_=-1;
     if(log_) std::fprintf(log_,"display shutdown unregister=%d close=%d\n",unregistered,closed);
+    // A failed close can leave VideoOut using these scanout buffers.
+    if(closed<0 && unregistered<0) return;
     if(memory_) { sceKernelMunmap(memory_,memory_size_); memory_=nullptr; }
     if(offset_) { sceKernelReleaseDirectMemory(offset_,memory_size_); offset_=0; }
     if(ui_memory_) { sceKernelMunmap(ui_memory_,ui_memory_size_); ui_memory_=nullptr; }

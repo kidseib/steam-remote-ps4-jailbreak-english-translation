@@ -391,6 +391,33 @@ void draw_spinner(std::uint32_t* p,const UiState& s,int x,int y,int radius) {
 } // namespace
 
 // ---- Input -----------------------------------------------------------------
+std::uint32_t UiNavigationRepeat::update(std::uint32_t pressed, std::uint32_t held,
+                                         std::uint8_t stick_x, std::uint8_t stick_y,
+                                         bool enabled, std::uint64_t now_us) {
+    constexpr std::uint32_t up=0x10,right=0x20,down=0x40,left=0x80;
+    if(!enabled) {
+        direction_=0;
+        return pressed;
+    }
+    auto direction=held&(up|right|down|left);
+    if(!direction) {
+        const int x=int(stick_x)-128,y=int(stick_y)-128;
+        const int ax=x<0?-x:x,ay=y<0?-y:y;
+        if(ax>=48 || ay>=48)
+            direction=ax>ay?(x>0?right:left):(y>0?down:up);
+    }
+    if(direction!=direction_) {
+        direction_=direction;
+        repeat_at_us_=now_us+360000;
+        return pressed|direction;
+    }
+    if(direction && now_us>=repeat_at_us_) {
+        repeat_at_us_=now_us+140000;
+        return pressed|direction;
+    }
+    return pressed;
+}
+
 UiAction ui_input(UiState& s,std::uint32_t pressed) {
     constexpr std::uint32_t options=0x0008,up=0x0010,right=0x0020,down=0x0040,left=0x0080,
         triangle=0x1000,circle_button=0x2000,cross=0x4000,square=0x8000,touchpad=0x100000;

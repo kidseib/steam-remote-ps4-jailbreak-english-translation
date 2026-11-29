@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current version is **1.0.40**.
+Current version is **1.0.41**.
 
 ## AI assistance and upstream credit
 
@@ -18,9 +18,8 @@ The upstream project and its contributors retain credit for the original client.
 [Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
 
 The fork maintainer reported that the English interface worked on a physical
-PS4. The v1.0.40 package passed automated host tests and PS4 package verification.
-The new touchpad, small cursor, and desktop startup behavior still need a live
-PS4 test.
+PS4. The v1.0.41 package passed automated host tests and PS4 package verification.
+The shutdown fix and held-direction menu scrolling still need a live PS4 test.
 
 ## Requirements
 
@@ -31,7 +30,7 @@ PS4 test.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.40.pkg` from the Releases page.
+1. Download `SteamLinkPs4_1.0.41.pkg` from the Releases page.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -61,6 +60,8 @@ If a saved PC's network address changes, the client can still find it by name.
 | Open Settings | **Options** |
 | Switch the selected PC | **Square** |
 | Open the console menu | **PS** |
+
+Hold the D-pad or left stick to move through menu items continuously.
 
 In **Settings**, turn **Start in Big Picture** off to request a desktop stream
 instead. The setting applies the next time you start streaming. If Steam still
@@ -145,7 +146,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.40/video/`.
+written to `ps4/build/v1.0.41/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -153,7 +154,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.40.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.41.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

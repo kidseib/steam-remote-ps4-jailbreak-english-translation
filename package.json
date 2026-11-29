@@ -1,6 +1,6 @@
 {
   "name": "steamlink-ps4",
-  "version": "1.0.40",
+  "version": "1.0.41",
   "private": true,
   "description": "Homebrew Steam Remote Play client for PS4 with GoldHEN",
   "scripts": {

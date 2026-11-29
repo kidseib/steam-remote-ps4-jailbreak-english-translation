@@ -25,7 +25,7 @@ public:
                const steamlink::Bytes& persistent_key, std::uint64_t device_id,
                std::uint64_t host_client_id, std::uint32_t request_id, std::uint64_t seed,
                int reuse_socket = -1);
-    void stop();
+    void stop(bool drain_audio = true);
     void tick(FILE* log, steamlink::UiState& state);
     bool running() const { return socket_ >= 0; }
     bool ready() const { return ready_; }
@@ -142,7 +142,7 @@ private:
     void drain_audio_fragments(FILE* log);
     void finish_audio_message(FILE* log);
     bool start_audio_output(FILE* log);
-    void stop_audio_output();
+    void stop_audio_output(bool drain = true);
     static void* audio_thread_entry(void* context);
     void audio_thread_loop();
     void push_audio_pcm(const std::uint8_t* data, std::size_t bytes, FILE* log);
