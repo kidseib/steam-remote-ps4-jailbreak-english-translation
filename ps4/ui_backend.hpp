@@ -68,6 +68,7 @@ private:
     bool overlay_cached_ = false;
     bool cached_overlay_muted_ = true;
     unsigned cached_overlay_focus_ = 0;
+    steamlink::PictureRecovery cached_picture_recovery_ = steamlink::PictureRecovery::idle;
     std::uint64_t overlay_refresh_us_ = 0;
     std::uint32_t* buffers_[2]{};
     std::uint32_t* video_buffers_[video_buffer_count]{};

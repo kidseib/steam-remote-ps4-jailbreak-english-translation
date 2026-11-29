@@ -9,7 +9,7 @@ namespace {
 constexpr unsigned settings_about_focus = 9;
 constexpr unsigned settings_item_count = settings_about_focus + 1;
 constexpr const char* overlay_labels[] = {
-    "Back to Steam", "End Stream", "Recover Picture", "Resume", "Menu audio",
+    "Back to Steam", "End Stream", "Recover Picture", "Resume", "Menu audio", "Reconnect to PC",
 };
 constexpr unsigned overlay_item_count = sizeof(overlay_labels)/sizeof(overlay_labels[0]);
 
@@ -409,6 +409,28 @@ std::uint32_t UiNavigationRepeat::update(std::uint32_t pressed, std::uint32_t he
     return pressed;
 }
 
+void ui_refresh_computers(UiState& s, std::vector<UiHostEntry> hosts) {
+    const auto old_count=s.hosts.size();
+    if(s.page==UiPage::computers) {
+        if(s.focus<old_count) {
+            const auto& selected=s.hosts[s.focus];
+            const auto& identity=selected.saved_address.empty()?selected.address:selected.saved_address;
+            const auto same=[&](const auto& host) {
+                const auto& address=host.saved_address.empty()?host.address:host.saved_address;
+                return identity==address && selected.hostname==host.hostname;
+            };
+            const auto match=std::find_if(hosts.begin(),hosts.end(),same);
+            s.focus=match!=hosts.end()?unsigned(match-hosts.begin()):
+                unsigned(std::min<std::size_t>(s.focus,hosts.empty()?0:hosts.size()-1));
+        } else if(old_count && !hosts.empty()) {
+            s.focus=unsigned(hosts.size())+std::min(1u,s.focus-unsigned(old_count));
+        } else {
+            s.focus=0;
+        }
+    }
+    s.hosts.swap(hosts);
+}
+
 UiAction ui_input(UiState& s,std::uint32_t pressed) {
     constexpr std::uint32_t options=0x0008,up=0x0010,right=0x0020,down=0x0040,left=0x0080,
         triangle=0x1000,circle_button=0x2000,cross=0x4000,square=0x8000,touchpad=0x100000;
@@ -429,6 +451,7 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
             if(s.overlay_focus==1) { s.stream_overlay=false; return UiAction::stream_end; }
             if(s.overlay_focus==2) return UiAction::recover_picture;
             if(s.overlay_focus==4) return UiAction::overlay_audio_toggle;
+            if(s.overlay_focus==5) return UiAction::stream_reconnect;
             s.stream_overlay=false;
         }
         return UiAction::none;
@@ -535,6 +558,8 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         if(pressed&up) s.focus=(s.focus+total-1)%total;
         return UiAction::none;
     }
+    if(s.page==UiPage::message && s.stream_retry_available && (pressed&cross))
+        return UiAction::play_retry;
     if((s.page==UiPage::message || s.page==UiPage::help) && (pressed&cross)) {
         s.page=UiPage::home;
         s.focus=0;
@@ -573,7 +598,7 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
     case UiPage::home:
         // Hero card, three status rows and the notice strip.
         return a.searching==b.searching && a.host_found==b.host_found &&
-            a.hostname==b.hostname && a.paired==b.paired &&
+            a.hostname==b.hostname && a.paired==b.paired && a.preferred_pc_name==b.preferred_pc_name &&
             a.controller_connected==b.controller_connected &&
             a.net_test==b.net_test && a.net_test_ms==b.net_test_ms &&
             a.notice==b.notice && a.notice_bad==b.notice_bad;
@@ -608,30 +633,32 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
     case UiPage::connecting:
         // Spinner, stage text and the four negotiation steps.
         return a.tick==b.tick && a.hostname==b.hostname &&
-            a.session_ready==b.session_ready && a.video_started==b.video_started &&
+            a.session_ready==b.session_ready && a.media_ready==b.media_ready && a.video_started==b.video_started &&
             a.stream_pending==b.stream_pending && a.stream_detail==b.stream_detail &&
             a.stream_fps==b.stream_fps && a.audio_active==b.audio_active;
     case UiPage::streaming:
         // Only the local overlay ever re-renders the session state.
         return a.stream_overlay==b.stream_overlay && a.overlay_focus==b.overlay_focus &&
+            a.picture_recovery==b.picture_recovery &&
             a.mute_overlay_audio==b.mute_overlay_audio &&
             a.audio_enabled==b.audio_enabled && a.audio_active==b.audio_active &&
             a.audio_fifo_ms==b.audio_fifo_ms && a.input_latency_ms==b.input_latency_ms &&
             a.stream_fps==b.stream_fps && a.video_queue==b.video_queue &&
-            a.session_ready==b.session_ready && a.video_started==b.video_started &&
+            a.session_ready==b.session_ready && a.media_ready==b.media_ready && a.video_started==b.video_started &&
             a.stream_pending==b.stream_pending && a.stream_detail==b.stream_detail;
     case UiPage::about: return true;
     case UiPage::message:
-        return a.message_title==b.message_title && a.message_body==b.message_body;
+        return a.message_title==b.message_title && a.message_body==b.message_body &&
+            a.stream_retry_available==b.stream_retry_available;
     }
     return true;
 }
 
 std::string ui_stage_text(const UiState& s) {
     if(s.video_started && s.stream_fps>0) return "Receiving video from the PC";
-    if(s.video_started) return "Waiting for first video frame";
-    if(s.session_ready) return "Negotiating video and audio";
-    if(s.stream_pending) return "Authorizing the session with the PC";
+    if(s.media_ready || s.video_started) return "Waiting for first video frame";
+    if(s.session_ready) return "Opening media connection";
+    if(s.stream_pending) return "Waiting for Steam to answer";
     return s.stream_detail.empty() ? "Preparing to connect" : s.stream_detail;
 }
 
@@ -653,7 +680,7 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     struct RowInfo { const char* label; std::string value; std::uint32_t color; };
     const RowInfo rows[3]={
         {"Computer",
-            s.host_found?s.hostname:(s.searching?"Searching...":"No PC found"),
+            s.host_found?(s.host_alias.empty()?s.hostname:s.host_alias):(s.searching?"Searching...":"No PC found"),
             s.host_found?theme::ok:(s.searching?theme::warn:theme::off)},
         {"Controller",
             s.controller_connected?"DualShock 4 ready":"Connect a controller",
@@ -673,6 +700,9 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         text_caption(p,a,rows[i].value,rx+112,y+56,theme::text_dim);
         status_dot(p,rx+rw-44,y+rh/2,rows[i].color);
     }
+    const auto& selected_name=s.host_alias.empty()?s.hostname:s.host_alias;
+    if(!s.preferred_pc_name.empty() && (!s.host_found || selected_name!=s.preferred_pc_name))
+        text_caption(p,a,"Preferred PC: "+s.preferred_pc_name,64,613,theme::text_faint,90);
     if(!s.notice.empty())
         notice_strip(p,a,s.notice,s.notice_bad?theme::error:theme::ok);
     else if(s.paired)
@@ -739,7 +769,7 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             icon_chevron_right(p,ax+aw-40,y+26,24,theme::text_dim);
         }
         if(s.net_test==NetTestState::running) draw_spinner(p,s,1200,134,16);
-        footer_hint(p,a,"X: Select  |  Square: Favorite  |  Touchpad: Rename  |  Circle: Back");
+        footer_hint(p,a,"X: Connect  |  Square: Favorite  |  Touchpad: Rename  |  Circle: Back");
         return;
     }
     text_center_body(p,a,"No computers found",640,300,theme::text);
@@ -918,13 +948,13 @@ void render_help(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 }
 
 void render_connecting(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Connecting to your computer...",s.hostname);
+    page_header(p,a,"Connecting to your computer...",s.host_alias.empty()?s.hostname:s.host_alias);
     draw_spinner(p,s,640,258,38);
     text_center_body(p,a,ui_stage_text(s),640,344,theme::text);
     struct Step { const char* label; bool done; };
     const Step steps[4]={
         {"Authorization accepted",s.session_ready},
-        {"Media negotiated",s.video_started},
+        {"Media connection open",s.media_ready},
         {"Video received",s.stream_fps>0},
         {"Audio active",s.audio_active},
     };
@@ -943,7 +973,11 @@ void render_message(std::uint32_t* p,const UiAssets& a,const UiState& s) {
     const auto lines=wrap(s.message_body.empty()?"No details.":s.message_body,96);
     for(unsigned i=0;i<lines.size() && i<6;++i)
         text_caption(p,a,lines[i],96,244+int(i)*34,theme::text_dim);
-    footer_hint(p,a,"Circle: Back");
+    if(s.stream_retry_available) {
+        row_panel(p,64,526,460,84,true);
+        text_body(p,a,"Retry this PC",88,540,theme::text);
+    }
+    footer_hint(p,a,s.stream_retry_available?"X: Retry  |  Circle: Back":"Circle: Back");
 }
 
 void render_streaming_page(std::uint32_t* p,const UiAssets& a,const UiState& s) {
@@ -998,16 +1032,26 @@ void ui_render_overlay(std::uint32_t* pixels,std::size_t count,const UiAssets& a
     text_caption(pixels,a,"Receive queue drops: "+std::to_string(s.media_queue_drops),sx,stats.y+212,theme::text_dim);
     text_caption(pixels,a,"Fresh frame requests: "+std::to_string(s.picture_recoveries),sx,stats.y+245,theme::text_dim);
     text_caption(pixels,a,"Decoder restarts: "+std::to_string(s.decoder_restarts),sx,stats.y+278,theme::text_dim);
+    const char* recovery=nullptr;
+    switch(s.picture_recovery) {
+    case PictureRecovery::idle: break;
+    case PictureRecovery::requesting: recovery="Requesting a fresh frame..."; break;
+    case PictureRecovery::restarting: recovery="Restarting the video decoder..."; break;
+    case PictureRecovery::recovered: recovery="Picture recovered"; break;
+    case PictureRecovery::reconnect: recovery="Picture stalled. Try Reconnect to PC."; break;
+    }
+    if(recovery) text_caption(pixels,a,recovery,sx,stats.y+313,
+        s.picture_recovery==PictureRecovery::recovered?theme::ok:theme::warn);
 
     row_panel(pixels,menu.x,menu.y,menu.width,menu.height,true);
     const int center=menu.x+menu.width/2;
     text_body(pixels,a,"Streaming Menu",menu.x+32,menu.y+16,theme::text);
     for(unsigned i=0;i<overlay_item_count;++i) {
-        const int x=menu.x+32,y=menu.y+84+int(i)*65,w=menu.width-64,h=56;
+        const int x=menu.x+32,y=menu.y+84+int(i)*55,w=menu.width-64,h=49;
         row_panel(pixels,x,y,w,h,s.overlay_focus==i);
         std::string label=overlay_labels[i];
         if(i==4) label+=s.mute_overlay_audio?" muted":" on";
-        text_scaled(pixels,a,label,center-int(label.size())*13/2,y+8,theme::text,0.75f,64);
+        text_scaled(pixels,a,label,center-int(label.size())*13/2,y+4,theme::text,0.75f,64);
     }
     text_center_caption(pixels,a,"Touchpad or Circle: Close  |  X: Select",center,menu.y+430,theme::text_dim);
 }

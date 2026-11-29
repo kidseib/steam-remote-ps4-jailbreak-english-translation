@@ -19,8 +19,8 @@ The upstream project and its contributors retain credit for the original client.
 [Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
 
 The fork maintainer tested v1.0.43 on a physical PS4 and reported that the main
-features worked. v1.0.44 passed automated host tests and PS4 package verification.
-The overlay and menu audio changes still need a live PS4 test.
+features worked. v1.0.45 passed automated host tests and PS4 package verification.
+The current connection and overlay changes still need a live PS4 test.
 
 For bug reports, open **Settings → About** and include the version and source
 revision. The same fields appear at the top of `/data/steamlink-ui.log`.
@@ -51,8 +51,9 @@ the network is running Steam, press **Square** to cycle through the PCs and
 Pair each PC once. The PS4 saves each pairing separately, and streaming starts
 automatically after pairing. Open **Computers** to see saved PCs, including offline ones. Highlight a paired
 PC and press **Square** to favorite it or press the **touchpad** to rename it.
-Select an online PC and press **X** on the home screen to connect. The app prefers
-the last PC you streamed from when it finds that PC on the network.
+Press **X** on an online PC in **Computers** to connect or start its first pairing.
+The list refreshes in the background and keeps your place. The app prefers the
+last PC you streamed from when it finds that PC on the network.
 
 ## Controls
 
@@ -88,7 +89,8 @@ During streaming, the controller sends input to the game.
   video freezes. The app can also recover automatically while the host is still
   sending data. **Menu audio** is muted by default. Select it in the overlay to
   keep game audio on while the menu is open. Gameplay audio resumes when you
-  close the overlay.
+  close the overlay. Use **Reconnect to PC** to restart the connection to the same
+  host. When a connection times out, **Retry this PC** uses the saved pairing.
 - **Hold Options + touchpad for about one second** to end the stream.
 - **Close the app from the PS4 menu** to shut down the threads and release audio,
   video, and network resources.
@@ -163,7 +165,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.44/video/`.
+written to `ps4/build/v1.0.45/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -171,7 +173,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.44.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.45.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

@@ -177,11 +177,13 @@ bool Ps4Display::render_overlay(unsigned index, const steamlink::UiState& state)
     if(index>=video_buffer_count || !video_buffers_[index]) return false;
     const auto now=sceKernelGetProcessTime();
     if(!overlay_cached_ || cached_overlay_focus_!=state.overlay_focus ||
-       cached_overlay_muted_!=state.mute_overlay_audio || now>=overlay_refresh_us_) {
+       cached_overlay_muted_!=state.mute_overlay_audio || cached_picture_recovery_!=state.picture_recovery ||
+       now>=overlay_refresh_us_) {
         steamlink::ui_render_overlay(staging_.data(),staging_.size(),assets_,state);
         overlay_cached_=true;
         cached_overlay_focus_=state.overlay_focus;
         cached_overlay_muted_=state.mute_overlay_audio;
+        cached_picture_recovery_=state.picture_recovery;
         overlay_refresh_us_=now+500000;
     }
     // Leave the live picture around the panels untouched, and issue a single

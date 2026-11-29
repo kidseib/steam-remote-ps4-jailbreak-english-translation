@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <vector>
 #include <orbis/libkernel.h>
 #include <orbis/ImeDialog.h>
 #include <orbis/Sysmodule.h>
@@ -143,11 +145,18 @@ int main() {
         apply_pc_preferences();
         notify("SteamLink: Could not save settings.");
     };
+    const auto show_preferred_pc=[&]() {
+        const auto address=pairing.paired_host();
+        const auto hostname=pairing.paired_hostname();
+        const auto alias=pairing.alias(address,hostname);
+        state.preferred_pc_name=!alias.empty()?alias:(!hostname.empty()?hostname:address);
+    };
+    show_preferred_pc();
     const auto refresh_computers=[&]() {
-        state.hosts.clear();
-        for(unsigned i=0;i<discovery.host_count();++i)
-            state.hosts.push_back(discovery.computer(i));
-        pairing.list_computers(state.hosts);
+        std::vector<steamlink::UiHostEntry> hosts;
+        for(unsigned i=0;i<discovery.host_count();++i) hosts.push_back(discovery.computer(i));
+        pairing.list_computers(hosts);
+        steamlink::ui_refresh_computers(state,std::move(hosts));
     };
     refresh_computers();
     // The audio port belongs to the signed-in console user and follows the
@@ -173,10 +182,12 @@ int main() {
     const auto leave_session=[&](const std::string& notice_text,bool bad) {
         streaming.stop();
         state.session_ready=false;
+        state.media_ready=false;
         state.stream_pending=false;
         state.video_started=false;
         state.stream_fps=0;
         state.stream_overlay=false;
+        state.stream_retry_available=false;
         state.stream_detail.clear();
         state.page=steamlink::UiPage::home;
         state.focus=0;
@@ -185,24 +196,66 @@ int main() {
         restart_discovery();
     };
     std::string session_address, session_hostname;
-    const auto start_session=[&]() {
+    std::uint16_t session_port = 0;
+    std::uint64_t session_host_id = 0;
+    const auto connection_failed=[&](std::string detail) {
+        leave_session(detail,true);
+        state.message_title="Could not connect";
+        state.message_body=detail;
+        state.stream_retry_available=pairing.matches_host(session_address,session_hostname);
+        state.page=steamlink::UiPage::message;
+    };
+    const auto start_session=[&](bool retry=false) {
+        if(retry) {
+            // A reconnect targets the previous paired PC, even if another
+            // machine answered discovery first. Prefer its current endpoint.
+            const auto key=pairing.persistent_key(session_address,session_hostname);
+            if(key.empty()) {
+                connection_failed("This PC needs to be paired again.");
+                return;
+            }
+            steamlink::UiHostEntry match;
+            unsigned matches=0;
+            for(unsigned i=0;i<discovery.host_count();++i) {
+                const auto pc=discovery.computer(i);
+                if(!pc.streaming || pairing.persistent_key(pc.address,pc.hostname)!=key) continue;
+                match=pc;
+                if(pc.address==session_address && pc.hostname==session_hostname) { matches=1; break; }
+                ++matches;
+            }
+            if(matches==1 && discovery.select_host(match,state)) {
+                session_address=state.address;
+                session_hostname=state.hostname;
+                session_port=state.host_port;
+                session_host_id=discovery.host_client_id();
+            } else {
+                state.address=session_address;
+                state.hostname=session_hostname;
+                state.host_port=session_port;
+            }
+        } else {
+            session_address=state.address;
+            session_hostname=state.hostname;
+            session_port=state.host_port;
+            session_host_id=discovery.host_client_id();
+        }
         apply_pc_preferences();
         state.session_ready=false;
+        state.media_ready=false;
         state.video_started=false;
+        state.stream_overlay=false;
+        state.picture_recovery=steamlink::PictureRecovery::idle;
+        state.stream_retry_available=false;
         state.stream_detail.clear();
         state.notice.clear();
+        state.stream_fps=0;
         state.page=steamlink::UiPage::connecting;
-        session_address=state.address;
-        session_hostname=state.hostname;
         const auto key=pairing.persistent_key(session_address,session_hostname);
-        const int reuse_socket=pairing.take_socket();
-        if(!streaming.start(log,state,session_address,state.host_port,key,
-                pairing.device_id(),discovery.host_client_id(),reuse_socket>=0?pairing.request_id():0,
+        const int reuse_socket=retry?-1:pairing.take_socket();
+        if(!streaming.start(log,state,session_address,session_port,key,
+                pairing.device_id(),session_host_id,reuse_socket>=0?pairing.request_id():0,
                 sceKernelGetProcessTime(),reuse_socket)) {
-            notify("SteamLink: Could not start the streaming session.");
-            state.page=steamlink::UiPage::home;
-            state.notice=state.stream_detail.empty()?"Could not start streaming. Press X to retry.":state.stream_detail;
-            state.notice_bad=true;
+            connection_failed(state.stream_detail.empty()?"Could not start streaming.":state.stream_detail);
         }
     };
     auto next_heartbeat=sceKernelGetProcessTime()+1000000;
@@ -274,6 +327,7 @@ int main() {
                     if(!pairing.set_alias(rename_host,alias,log))
                         notify("SteamLink: Could not save PC name.");
                     state.host_alias=pairing.alias(state.address,state.hostname);
+                    show_preferred_pc();
                     refresh_computers();
                 }
                 sceImeDialogTerm();
@@ -303,15 +357,26 @@ int main() {
         case steamlink::UiAction::host_select: {
             if(state.focus>=state.hosts.size()) break;
             const auto& host=state.hosts[state.focus];
-            if(!host.online) {
-                notify("SteamLink: PC offline. Start Steam and rescan.");
+            if(!host.online || !discovery.select_host(host,state)) {
+                notify("SteamLink: PC offline. Start Steam and wait for it to appear.");
                 break;
             }
-            discovery.select_host(host.discovery_index,state);
+            if(!host.streaming) {
+                notify("SteamLink: Enable Remote Play in Steam on this PC.");
+                break;
+            }
             state.paired=pairing.matches_host(state.address,state.hostname);
             apply_pc_preferences();
-            state.page=steamlink::UiPage::home;
             state.focus=0;
+            if(state.paired) {
+                start_session();
+            } else {
+                ++pin_attempts;
+                state.page=steamlink::UiPage::pairing;
+                if(!pairing.start(log,state,state.address,state.host_port,
+                        sceKernelGetProcessTime()+pin_attempts,discovery.take_socket()))
+                    notify("SteamLink: Could not start pairing.");
+            }
             break;
         }
         case steamlink::UiAction::host_favorite: {
@@ -319,11 +384,6 @@ int main() {
             const auto host=state.hosts[state.focus];
             if(!pairing.toggle_favorite(host,log)) notify("SteamLink: Could not save favorite.");
             refresh_computers();
-            for(unsigned i=0;i<state.hosts.size();++i)
-                if(state.hosts[i].address==host.address && state.hosts[i].hostname==host.hostname) {
-                    state.focus=i;
-                    break;
-                }
             break;
         }
         case steamlink::UiAction::host_rename: {
@@ -392,6 +452,7 @@ int main() {
             break;
         case steamlink::UiAction::pair_cancel:
             pairing.stop();
+            restart_discovery();
             state.pair_status=steamlink::PairStatus::idle;
             state.pair_detail.clear();
             if(log) std::fprintf(log,"UI pairing canceled\n");
@@ -401,6 +462,10 @@ int main() {
             break;
         case steamlink::UiAction::play:
             start_session();
+            break;
+        case steamlink::UiAction::play_retry:
+        case steamlink::UiAction::stream_reconnect:
+            start_session(true);
             break;
         case steamlink::UiAction::play_cancel:
             streaming.stop();
@@ -412,6 +477,7 @@ int main() {
             state.focus=0;
             state.notice="Streaming canceled.";
             state.notice_bad=false;
+            restart_discovery();
             if(log) std::fprintf(log,"UI streaming canceled\n");
             break;
         case steamlink::UiAction::stream_end:
@@ -438,15 +504,14 @@ int main() {
         }
         if(pressed && log) std::fprintf(log,"UI input=0x%x page=%d focus=%u overlay=%d\n",
             unsigned(pressed),int(state.page),state.focus,state.stream_overlay?1:0);
-        discovery.tick(state);
+        if(state.page!=steamlink::UiPage::pairing && state.page!=steamlink::UiPage::connecting &&
+            state.page!=steamlink::UiPage::streaming) discovery.tick(state);
         if(state.page!=steamlink::UiPage::streaming && state.page!=steamlink::UiPage::connecting &&
            (state.address!=profile_address || state.hostname!=profile_hostname)) apply_pc_preferences();
         if(state.page!=steamlink::UiPage::computers) computer_refresh_at=0;
         if(state.page==steamlink::UiPage::computers && input_now>=computer_refresh_at) {
             refresh_computers();
             computer_refresh_at=input_now+125000;
-            const auto last=unsigned(state.hosts.size())+(state.hosts.empty()?0u:1u);
-            if(state.focus>last) state.focus=last;
         }
         state.paired=pairing.matches_host(state.address,state.hostname);
         pairing.tick(log,state);
@@ -462,8 +527,8 @@ int main() {
         // media connection went silent): back to the home screen, pairing kept.
         if(streaming.take_remote_ended()) {
             const auto detail=streaming.remote_end_detail();
-            notify("SteamLink: The PC ended the stream.");
-            leave_session(detail.empty()?"The PC ended the stream.":detail,false);
+            if(streaming.remote_disconnected()) connection_failed(detail);
+            else leave_session(detail.empty()?"The PC ended the stream.":detail,false);
             if(log) std::fprintf(log,"UI returned home: %s\n",detail.c_str());
         }
         // The local menu must never compete with the live video for the
@@ -484,6 +549,7 @@ int main() {
         }
         if(streaming.take_unauthorized()) {
             if(pairing.clear_authorization(session_address,session_hostname,log)) {
+                show_preferred_pc();
                 state.paired=false;
                 notify("SteamLink: Authorization expired. Press X to pair again.");
                 leave_session("Authorization expired. Press X to pair again.",true);
@@ -514,6 +580,7 @@ int main() {
             }
         }
         // Session -> connecting -> streaming transitions.
+        state.media_ready=streaming.media_ready();
         state.video_started=streaming.video_started();
         state.audio_active=streaming.audio_active();
         state.audio_fifo_ms=streaming.audio_fifo_ms();
@@ -529,6 +596,7 @@ int main() {
             if(state.page==steamlink::UiPage::connecting && streaming.frames_published()>0) {
                 state.page=steamlink::UiPage::streaming;
                 pairing.remember_host(session_address,session_hostname,log);
+                show_preferred_pc();
                 if(diagnostic_overlay) {
                     state.stream_overlay=true;
                     state.overlay_focus=0;
@@ -536,7 +604,7 @@ int main() {
                 if(log) std::fprintf(log,"UI first frame presented; entering the streaming page\n");
             }
         } else if(state.page==steamlink::UiPage::connecting || state.page==steamlink::UiPage::streaming) {
-            leave_session(state.stream_detail.empty()?"Streaming did not start. Check Steam and press X to retry.":state.stream_detail,true);
+            connection_failed(state.stream_detail.empty()?"Steam did not start streaming.":state.stream_detail);
             if(log) std::fprintf(log,"UI session ended before video started\n");
         }
         if(state.session_ready!=last_session_ready) {
@@ -610,7 +678,8 @@ int main() {
                 // overlay is usable even when no new video buffer arrives.
                 const bool redraw=!recovery_screen || rendered_state.stream_overlay!=state.stream_overlay
                     || rendered_state.overlay_focus!=state.overlay_focus
-                    || rendered_state.mute_overlay_audio!=state.mute_overlay_audio || (state.stream_overlay && input_now>=recovery_screen_refresh_us);
+                    || rendered_state.mute_overlay_audio!=state.mute_overlay_audio
+                    || rendered_state.picture_recovery!=state.picture_recovery || (state.stream_overlay && input_now>=recovery_screen_refresh_us);
                 if(redraw && display.present(state)) {
                     recovery_screen=true;
                     rendered_state=state;

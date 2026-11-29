@@ -1,5 +1,6 @@
 #include "native_discovery.hpp"
 #include "steamlink/discovery.hpp"
+#include <algorithm>
 #include <cstring>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -8,12 +9,12 @@
 #include <orbis/libkernel.h>
 
 void NativeDiscovery::finish(steamlink::UiState& state,int result) {
-    keep_socket_ = (result == 0 && socket_ >= 0);
+    keep_socket_ = (result != 1 && socket_ >= 0);
     if(socket_>=0 && !keep_socket_) sceNetSocketClose(socket_);
     if(pool_>=0 && !keep_socket_) sceNetPoolDestroy(pool_);
     if(!keep_socket_) { socket_=-1; pool_=-1; }
     state.searching=false; state.diagnostic_result=result;
-    if(log_) std::fprintf(log_,"diagnostic complete; result=%d; staying alive for manual close\n",result);
+    if(log_) std::fprintf(log_,"initial LAN scan result=%d\n",result);
 }
 int NativeDiscovery::take_socket() {
     const int socket = socket_;
@@ -26,11 +27,13 @@ void NativeDiscovery::start(steamlink::UiState& state, std::uint64_t client_id) 
     if(pool_>=0) sceNetPoolDestroy(pool_);
     if(log_) std::fclose(log_);
     socket_=-1; pool_=-1; heartbeats_=0;
-    host_count_=0; selected_=0; manual_selection_=false;
+    hosts_.clear(); selected_=0; manual_selection_=false;
+    host_client_id_=0;
+    query_sequence_=0;
     net_test_running_=false; net_test_state_=steamlink::NetTestState::idle; net_test_ms_=0;
     state.searching=true; state.host_found=false; state.streaming_advertised=false;
     state.queries=0; state.diagnostic_result=-1; state.hostname.clear(); state.address.clear();
-    state.host_count=0; state.host_slot.clear(); state.host_alias.clear();
+    state.host_count=0; state.host_port=0; state.host_slot.clear(); state.host_alias.clear();
     state.target="255.255.255.255";
     log_=std::fopen("/data/steamlink-discovery.log","w");
     if(!log_) { finish(state,1); return; }
@@ -86,19 +89,31 @@ void NativeDiscovery::start(steamlink::UiState& state, std::uint64_t client_id) 
 }
 void NativeDiscovery::tick(steamlink::UiState& state) {
     if(socket_<0) return;
-    // The socket stays open after discovery (pairing and streaming reuse it),
-    // so the network test must keep polling it even when searching is over.
-    if(!state.searching && !net_test_running_) return;
     const auto now=sceKernelGetProcessTime();
-    if(state.searching && now>=next_query_) {
-        if(state.queries>=10) { finish(state,state.host_found?0:2); return; }
+    if(now>=next_query_) {
+        if(state.searching && state.queries>=10) finish(state,hosts_.empty()?2:0);
         sockaddr_in target{};
         target.sin_len=sizeof(target); target.sin_family=ORBIS_NET_AF_INET;
         target.sin_port=sceNetHtons(steamlink::discovery_port); target.sin_addr.s_addr=target_;
-        const auto bytes=steamlink::encode_discovery(id_,instance_,state.queries+1);
+        const auto bytes=steamlink::encode_discovery(id_,instance_,++query_sequence_);
         const auto sent=sceNetSendto(socket_,bytes.data(),bytes.size(),0,reinterpret_cast<OrbisNetSockaddr*>(&target),sizeof(target));
-        if(sent!=int(bytes.size())) { std::fprintf(log_,"send=%d\n",sent); finish(state,1); return; }
-        ++state.queries; next_query_=now+1000000;
+        if(state.searching) ++state.queries;
+        if(sent!=int(bytes.size()) && log_) std::fprintf(log_,"discovery send=%d\n",sent);
+        next_query_=now+(state.searching?1000000ull:5000000ull);
+    }
+
+    const auto old_count=hosts_.size();
+    hosts_.erase(std::remove_if(hosts_.begin(),hosts_.end(),[&](const auto& host) {
+        return now-host.last_seen>=15000000ull;
+    }),hosts_.end());
+    if(hosts_.size()!=old_count) {
+        // Expiring an earlier row must not select a different computer.
+        const auto selected=std::find_if(hosts_.begin(),hosts_.end(),[&](const auto& host) {
+            return host.client_id==host_client_id_;
+        });
+        if(selected!=hosts_.end()) selected_=unsigned(selected-hosts_.begin());
+        else { selected_=0; manual_selection_=false; }
+        publish(state);
     }
     if(net_test_running_ && now>=net_test_deadline_us_) {
         net_test_running_=false;
@@ -120,25 +135,29 @@ void NativeDiscovery::tick(steamlink::UiState& state) {
         char address[32]{};
         std::snprintf(address,sizeof(address),"%u.%u.%u.%u",unsigned(ip>>24),unsigned((ip>>16)&255),unsigned((ip>>8)&255),unsigned(ip&255));
         const auto hostname=steamlink::printable(status.hostname);
-        // Keep every responder: two Steam machines on the same LAN both answer
-        // the broadcast, and the selected one drives pairing/streaming.
-        unsigned index=host_count_;
-        for(unsigned i=0;i<host_count_;++i)
-            if(hosts_[i].client_id==packet.header.client_id) { index=i; break; }
-        if(index==host_count_) {
-            if(host_count_<max_hosts_) ++host_count_;
-            else index=max_hosts_-1;
+        auto found=std::find_if(hosts_.begin(),hosts_.end(),[&](const auto& host) {
+            return host.client_id==packet.header.client_id ||
+                (host.address==address && host.hostname==hostname);
+        });
+        const unsigned index=unsigned(found-hosts_.begin());
+        const bool is_new=found==hosts_.end();
+        if(is_new) {
+            // Bound the size of the live LAN list without replacing a row
+            // that the user might be selecting.
+            if(hosts_.size()>=32) continue;
+            hosts_.push_back({});
         }
-        hosts_[index].address=address;
-        hosts_[index].hostname=hostname;
-        hosts_[index].port=status.connect_port;
-        hosts_[index].streaming=status.streaming_enabled();
-        hosts_[index].client_id=packet.header.client_id;
+        auto& host=hosts_[index];
+        const bool changed=is_new || host.address!=address || host.hostname!=hostname ||
+            host.port!=status.connect_port || host.streaming!=status.streaming_enabled() ||
+            host.client_id!=packet.header.client_id;
+        host={address,hostname,status.connect_port,status.streaming_enabled(),packet.header.client_id,now};
+        const auto previous_selection=selected_;
         if(!manual_selection_) {
             if(matches_preferred(address,hostname)) selected_=index;
-            else if(selected_>=host_count_) selected_=0;
+            else if(selected_>=host_count()) selected_=0;
         }
-        if(net_test_running_ && selected_<host_count_ && hosts_[selected_].client_id==packet.header.client_id) {
+        if(net_test_running_ && net_test_host_id_==packet.header.client_id) {
             const auto rtt=now-net_test_send_us_;
             net_test_ms_=unsigned(rtt/1000);
             net_test_state_=net_test_ms_<15?steamlink::NetTestState::good:
@@ -146,10 +165,10 @@ void NativeDiscovery::tick(steamlink::UiState& state) {
             net_test_running_=false;
             if(log_) std::fprintf(log_,"net test host=%s rtt=%ums\n",hostname.c_str(),net_test_ms_);
         }
-        publish(state);
-        std::fprintf(log_,"host=%s address=%s connect_port=%u streaming=%d client_id=%llu selected=%u/%u\n",
+        if(changed || previous_selection!=selected_) publish(state);
+        if(changed && log_) std::fprintf(log_,"host=%s address=%s connect_port=%u streaming=%d client_id=%llu selected=%u/%u\n",
             hostname.c_str(), address, unsigned(status.connect_port), status.streaming_enabled(),
-            static_cast<unsigned long long>(packet.header.client_id), selected_+1, host_count_);
+            static_cast<unsigned long long>(packet.header.client_id), selected_+1, host_count());
     }
 }
 void NativeDiscovery::heartbeat() {
@@ -174,41 +193,51 @@ void NativeDiscovery::shutdown() {
 // Publishes the selected host into the UI state (hostname/address/port plus
 // the "1/N" slot when more than one Steam PC answered).
 void NativeDiscovery::publish(steamlink::UiState& state) {
-    if(!host_count_) return;
-    if(selected_>=host_count_) selected_=0;
+    state.host_count=host_count();
+    if(hosts_.empty()) {
+        state.host_found=false;
+        state.streaming_advertised=false;
+        state.hostname.clear(); state.address.clear(); state.host_slot.clear();
+        state.host_port=0; host_client_id_=0;
+        return;
+    }
+    if(selected_>=host_count()) selected_=0;
     const auto& host=hosts_[selected_];
     state.host_found=true;
     state.hostname=host.hostname;
     state.address=host.address;
     state.host_port=host.port;
     state.streaming_advertised=host.streaming;
-    state.host_count=host_count_;
-    state.host_slot=host_count_>1 ? std::to_string(selected_+1)+"/"+std::to_string(host_count_) : std::string();
+    state.host_slot=host_count()>1 ? std::to_string(selected_+1)+"/"+std::to_string(host_count()) : std::string();
     host_client_id_=host.client_id;
 }
 
 steamlink::UiHostEntry NativeDiscovery::computer(unsigned index) const {
-    if(index>=host_count_) return {};
+    if(index>=host_count()) return {};
     const auto& host=hosts_[index];
     return {host.hostname,host.address,host.streaming,false,true,false,index,{}};
 }
 
 void NativeDiscovery::select_next(steamlink::UiState& state) {
-    if(host_count_<2) return;
-    selected_=(selected_+1)%host_count_;
+    if(host_count()<2) return;
+    selected_=(selected_+1)%host_count();
     manual_selection_=true;
     publish(state);
     if(log_) std::fprintf(log_,"host selection=%u/%u host=%s address=%s\n",
-        selected_+1,host_count_,state.hostname.c_str(),state.address.c_str());
+        selected_+1,host_count(),state.hostname.c_str(),state.address.c_str());
 }
 
-void NativeDiscovery::select_host(unsigned index, steamlink::UiState& state) {
-    if(index>=host_count_) return;
-    selected_=index;
+bool NativeDiscovery::select_host(const steamlink::UiHostEntry& host, steamlink::UiState& state) {
+    const auto found=std::find_if(hosts_.begin(),hosts_.end(),[&](const auto& candidate) {
+        return candidate.address==host.address && candidate.hostname==host.hostname;
+    });
+    if(found==hosts_.end()) return false;
+    selected_=unsigned(found-hosts_.begin());
     manual_selection_=true;
     publish(state);
     if(log_) std::fprintf(log_,"host selected=%u/%u host=%s address=%s\n",
-        selected_+1,host_count_,state.hostname.c_str(),state.address.c_str());
+        selected_+1,host_count(),state.hostname.c_str(),state.address.c_str());
+    return true;
 }
 
 // Directed round trip: one discovery query to the selected host, timed until
@@ -216,7 +245,7 @@ void NativeDiscovery::select_host(unsigned index, steamlink::UiState& state) {
 // client's "good/limited" wording (LAN should stay well under 15 ms).
 void NativeDiscovery::start_network_test(steamlink::UiState& state) {
     (void)state; // the result is published through net_test_state()/net_test_ms()
-    if(socket_<0 || !host_count_ || selected_>=host_count_) {
+    if(socket_<0 || !host_count() || selected_>=host_count()) {
         net_test_state_=steamlink::NetTestState::idle;
         net_test_ms_=0;
         return;
@@ -239,6 +268,7 @@ void NativeDiscovery::start_network_test(steamlink::UiState& state) {
         return;
     }
     net_test_running_=true;
+    net_test_host_id_=hosts_[selected_].client_id;
     net_test_send_us_=now;
     net_test_deadline_us_=now+2500000ull;
     net_test_state_=steamlink::NetTestState::running;
@@ -251,12 +281,12 @@ void NativeDiscovery::set_preferred(const std::string& address, const std::strin
     preferred_address_=address;
     preferred_hostname_=hostname;
     if(manual_selection_) return;
-    for(unsigned i=0;i<host_count_;++i)
+    for(unsigned i=0;i<host_count();++i)
         if(matches_preferred(hosts_[i].address,hosts_[i].hostname)) { selected_=i; return; }
 }
 
 bool NativeDiscovery::matches_preferred(const std::string& address, const std::string& hostname) const {
-    if(!preferred_address_.empty() && address==preferred_address_) return true;
+    if(preferred_hostname_.empty()) return !preferred_address_.empty() && address==preferred_address_;
     if(preferred_hostname_.empty() || hostname.empty()) return false;
     if(preferred_hostname_.size()!=hostname.size()) return false;
     for(std::size_t i=0;i<hostname.size();++i) {

@@ -25,7 +25,6 @@
 
 namespace {
 constexpr std::uint64_t resend_interval_us = 3000000ull;
-constexpr std::uint64_t attempt_timeout_us = 300000000ull;
 #if defined(__x86_64__) || defined(_M_X64)
 // The decoder writes the NV12 framebuffer through the GPU. Before the CPU
 // reads a cacheable (ONION) mapping, stale lines must be discarded; the
@@ -216,7 +215,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     }
     const auto now = sceKernelGetProcessTime();
     last_send_ = 0;
-    deadline_ = now + attempt_timeout_us;
+    connect_deadline_.reset(now);
     sends_ = 0;
     ready_ = false;
     unauthorized_ = false;
@@ -258,7 +257,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     audio_last_open_attempt_us_ = 0;
     audio_user_used_ = -1;
     audio_fifo_.reset();
-    remote_ended_ = false;
+    remote_ended_ = remote_disconnected_ = false;
     remote_end_detail_.clear();
     video_stop_us_ = 0;
     media_last_rx_us_ = 0;
@@ -273,7 +272,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     picture_recoveries_ = decoder_restarts_ = 0;
     __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
-    video_started_us_ = recovery_requested_us_ = 0;
+    video_started_us_ = recovery_requested_us_ = decoder_stop_requested_us_ = 0;
     picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     video_au_submitted_ = video_au_decoded_ = video_au_dropped_ = 0;
     video_decode_errors_ = video_decode_ready_ = 0;
@@ -381,6 +380,11 @@ bool NativeStreaming::send_request(FILE* log, steamlink::UiState& state) {
 void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
     if (socket_ < 0) return;
     const auto now = sceKernelGetProcessTime();
+    sockaddr_in expected{};
+    if (sceNetInetPton(ORBIS_NET_AF_INET, host_.c_str(), &expected.sin_addr.s_addr) != 1) {
+        finish(state, "Invalid PC address");
+        return;
+    }
     static unsigned char buffer[65536];
     for (unsigned i = 0; i < 16; ++i) {
         sockaddr_in source{};
@@ -388,12 +392,14 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
         const auto count = sceNetRecvfrom(socket_, buffer, sizeof(buffer), 0,
             reinterpret_cast<OrbisNetSockaddr*>(&source), &length);
         if (count < 0) break;
+        if (source.sin_addr.s_addr != expected.sin_addr.s_addr) continue;
         steamlink::Packet packet;
         std::string error;
         const steamlink::Bytes bytes(buffer, buffer + count);
         if (!steamlink::decode_packet(bytes, packet, error)) continue;
         if (log) std::fprintf(log, "streaming reply type=%u bytes=%d\n", packet.header.message_type, count);
         if (packet.header.message_type == 6) {
+            if (ready_) continue;
             steamlink::StreamingResponse response;
             if (!steamlink::decode_streaming_response(packet.body, response, error)) {
                 if (log) std::fprintf(log, "streaming response decode failed: %s\n", error.c_str());
@@ -413,6 +419,7 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
                 stream_port_ = response.port;
                 stream_transport_ = response.transport;
                 ready_ = true;
+                connect_deadline_.advance(steamlink::ConnectStage::media, now);
                 state.session_ready = true;
                 state.stream_detail = "Port " + std::to_string(stream_port_) + " transport " +
                     (stream_transport_ == 4 ? std::string("SDR") : std::string("UDP"));
@@ -463,32 +470,41 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
     }
     if (ready_) {
         media_tick(log, state);
+        if (!running()) return;
+        const auto progress_time = sceKernelGetProcessTime();
+        if (media_negotiation_complete_)
+            connect_deadline_.advance(steamlink::ConnectStage::picture, progress_time);
+        if (frames_published())
+            connect_deadline_.advance(steamlink::ConnectStage::playing, progress_time);
+    }
+    if (const auto* failure = connect_deadline_.failure(sceKernelGetProcessTime())) {
+        finish(state, failure);
         return;
     }
-    if (now < deadline_ && now - last_send_ >= resend_interval_us) {
+    if (!ready_ && now - last_send_ >= resend_interval_us) {
         if (!send_request(log, state)) return;
         ++sends_;
         last_send_ = now;
         if (log) std::fprintf(log, "streaming auto resend count=%u\n", sends_);
-        return;
-    }
-    if (now > deadline_) {
-        if (log) std::fprintf(log, "streaming timed out sends=%u\n", sends_);
-        finish(state, "No response from the PC. Check that Steam is open and Remote Play is enabled.");
     }
 }
+
 void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     if (stream_transport_ == 4) {
         // CStreamClient::BConnect(4) constructs CStreamTransportSDR rather
         // than CStreamTransportUDP. An IP/port datagram cannot initiate SDR.
-        state.stream_detail = "Remote SDR transport requires Steam signaling";
+        finish(state, "Steam requested Internet relay streaming. This app requires a local network connection.");
         return;
     }
     if (stream_transport_ != 1) {
-        state.stream_detail = "Unsupported media transport";
+        finish(state, "Steam requested an unsupported media transport.");
         return;
     }
     if (media_reconnect_requested_) {
+        state.picture_recovery = steamlink::PictureRecovery::restarting;
+        if (connect_deadline_.stage() == steamlink::ConnectStage::playing)
+            connect_deadline_.reset(sceKernelGetProcessTime(), steamlink::ConnectStage::media);
+        media_first_rx_us_ = media_last_rx_us_ = 0;
         // Rebuild the media connection from scratch (new connection id,
         // handshake, encryption counters and control window). This is the
         // recovery that used to require closing and reopening the application.
@@ -596,7 +612,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     video_present_skipped_ = 0;
     __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
-    video_started_us_ = recovery_requested_us_ = 0;
+    video_started_us_ = recovery_requested_us_ = decoder_stop_requested_us_ = 0;
     picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     video_au_submitted_ = video_au_decoded_ = video_au_dropped_ = 0;
     video_decode_errors_ = video_decode_ready_ = 0;
@@ -811,7 +827,8 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                         stop_video_decoder();
                         __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
                         video_started_us_ = now;
-                        recovery_requested_us_ = 0;
+                        recovery_requested_us_ = decoder_stop_requested_us_ = 0;
+                        state.picture_recovery = steamlink::PictureRecovery::idle;
                         decoder_restarted_for_freeze_ = false;
                         video_channel_ = video.channel;
                         video_codec_ = video.codec;
@@ -1010,9 +1027,11 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
         stop();
         return;
     }
-    if (media_first_rx_us_ && now - media_last_rx_us_ >= 10000000ull) {
+    if (connect_deadline_.stage() == steamlink::ConnectStage::playing &&
+        media_first_rx_us_ && now - media_last_rx_us_ >= 10000000ull) {
         remote_ended_ = true;
-        remote_end_detail_ = "Connection to the PC lost. Check your network and press X to reconnect.";
+        remote_disconnected_ = true;
+        remote_end_detail_ = "Connection to the PC lost. Check your network and try again.";
         if (log) std::fprintf(log, "media silent for 10s; ending session\n");
         stop();
         return;
@@ -1901,7 +1920,9 @@ void NativeStreaming::submit_video_message(const std::uint8_t* data, std::size_t
 }
 
 void* NativeStreaming::video_thread_entry(void* context) {
-    static_cast<NativeStreaming*>(context)->video_thread_loop();
+    auto* client = static_cast<NativeStreaming*>(context);
+    client->video_thread_loop();
+    __atomic_store_n(&client->video_thread_exited_, true, __ATOMIC_RELEASE);
     return nullptr;
 }
 
@@ -2143,7 +2164,9 @@ void NativeStreaming::video_thread_loop() {
 // (qmax=24, ~400 ms of video delay, the input delay reported in the physical
 // test).
 void* NativeStreaming::video_convert_thread_entry(void* context) {
-    static_cast<NativeStreaming*>(context)->video_convert_thread_loop();
+    auto* client = static_cast<NativeStreaming*>(context);
+    client->video_convert_thread_loop();
+    __atomic_store_n(&client->video_convert_thread_exited_, true, __ATOMIC_RELEASE);
     return nullptr;
 }
 
@@ -2588,6 +2611,8 @@ bool NativeStreaming::start_video_decoder(FILE* log) {
         return false;
     }
     video_decoder_ready_ = true;
+    __atomic_store_n(&video_thread_exited_, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&video_convert_thread_exited_, false, __ATOMIC_RELEASE);
     video_au_write_ = 0;
     video_au_read_ = 0;
     video_decode_time_total_ = video_decode_time_max_ = video_decode_frames_ = 0;
@@ -2644,33 +2669,69 @@ void NativeStreaming::update_picture_recovery(FILE* log, steamlink::UiState& sta
     state.picture_recoveries = picture_recoveries_;
     state.decoder_restarts = decoder_restarts_;
 
+    using Recovery = steamlink::PictureRecovery;
     const bool manual = picture_recovery_requested_;
     picture_recovery_requested_ = false;
-    if (!media_negotiation_complete_ || video_codec_ != 4 || video_stop_us_ || !last_progress)
+    if (state.page != steamlink::UiPage::streaming) return;
+
+    if (decoder_stop_requested_us_) {
+        if ((!video_thread_running_ || __atomic_load_n(&video_thread_exited_, __ATOMIC_ACQUIRE)) &&
+            (!video_convert_thread_running_ || __atomic_load_n(&video_convert_thread_exited_, __ATOMIC_ACQUIRE))) {
+            stop_video_decoder();
+            decoder_stop_requested_us_ = 0;
+            recovery_requested_us_ = sceKernelGetProcessTime();
+            if (start_video_decoder(log)) {
+                state.picture_recovery = Recovery::restarting;
+                __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
+                __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
+            } else {
+                state.picture_recovery = Recovery::reconnect;
+            }
+        } else if (now - decoder_stop_requested_us_ >= 2000000 &&
+                   state.picture_recovery != Recovery::reconnect) {
+            state.picture_recovery = Recovery::reconnect;
+            if (log) std::fprintf(log, "picture recovery: decoder worker is still busy\n");
+        }
         return;
+    }
+    if (!media_negotiation_complete_ || video_codec_ != 4 || video_stop_us_ || !last_progress) {
+        if (manual) state.picture_recovery = Recovery::reconnect;
+        return;
+    }
     if (recovery_requested_us_ && picture > recovery_requested_us_) {
         recovery_requested_us_ = 0;
         decoder_restarted_for_freeze_ = false;
+        state.picture_recovery = Recovery::recovered;
+        if (log) std::fprintf(log, "picture recovery: video frames resumed\n");
     }
-    // A socket outage has its own reconnect path. Only restart the decoder
-    // automatically while packets from the host are still arriving.
-    if (!manual && (!media_last_rx_us_ || (now >= media_last_rx_us_ && now - media_last_rx_us_ > 1000000))) return;
+    // A silent media socket has its own timeout. Avoid resetting the decoder
+    // when the stream has stopped arriving altogether.
+    const bool receiving = media_last_rx_us_ && now - media_last_rx_us_ <= 1000000;
+    if (!receiving) {
+        if (manual || recovery_requested_us_) state.picture_recovery = Recovery::reconnect;
+        return;
+    }
     if (!recovery_requested_us_ && (manual || age >= 2000000)) {
         recovery_requested_us_ = now;
+        state.picture_recovery = Recovery::requesting;
         ++picture_recoveries_;
         __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
         __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
         if (log) std::fprintf(log, "picture recovery: requesting a fresh frame (manual=%d)\n", manual);
-    } else if (recovery_requested_us_ && now - recovery_requested_us_ >= 2000000 &&
-               (!decoder_restarted_for_freeze_ || manual)) {
-        recovery_requested_us_ = now;
+    } else if (recovery_requested_us_ && now >= recovery_requested_us_ &&
+               now - recovery_requested_us_ >= 2000000) {
+        if (decoder_restarted_for_freeze_) {
+            state.picture_recovery = Recovery::reconnect;
+            return;
+        }
         decoder_restarted_for_freeze_ = true;
+        decoder_stop_requested_us_ = now;
+        state.picture_recovery = Recovery::restarting;
         ++decoder_restarts_;
-        if (log) std::fprintf(log, "picture recovery: restarting video decoder\n");
-        stop_video_decoder();
-        start_video_decoder(log);
-        __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
-        __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
+        if (log) std::fprintf(log, "picture recovery: requesting video worker stop\n");
+        // Keep polling input and media until both workers return. A worker
+        // inside the decoder API must finish before we release its buffers.
+        __atomic_store_n(&video_thread_stop_, true, __ATOMIC_RELEASE);
     }
 }
 
@@ -3087,7 +3148,7 @@ void NativeStreaming::stop(bool drain_audio) {
     video_message_active_ = false; video_frame_pending_ = false; video_frames_received_ = 0;
     __atomic_store_n(&video_frame_serial_, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&last_picture_us_, 0, __ATOMIC_RELAXED);
-    video_started_us_ = recovery_requested_us_ = 0;
+    video_started_us_ = recovery_requested_us_ = decoder_stop_requested_us_ = 0;
     picture_recovery_requested_ = decoder_restarted_for_freeze_ = false;
     display_ready_slot_ = slot_count_invalid;
     display_shown_slot_ = slot_count_invalid;
@@ -3100,10 +3161,8 @@ void NativeStreaming::finish(steamlink::UiState& state, const std::string& detai
     const bool was_ready = ready_;
     stop();
     state.stream_pending = false;
-    if (!was_ready) {
-        state.session_ready = false;
-        state.stream_detail = detail;
-    }
+    state.session_ready = false;
+    state.stream_detail = detail;
     if (log_) std::fprintf(log_, "streaming finished ready=%d detail=%s\n", was_ready ? 1 : 0, detail.c_str());
 }
 bool NativeStreaming::take_rotated_key(steamlink::Bytes& key) {

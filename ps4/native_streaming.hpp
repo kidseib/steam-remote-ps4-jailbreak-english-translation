@@ -1,4 +1,5 @@
 #pragma once
+#include "steamlink/connection.hpp"
 #include "steamlink/audio_fifo.hpp"
 #include "steamlink/control_window.hpp"
 #include "steamlink/pairing.hpp"
@@ -30,6 +31,7 @@ public:
     void tick(FILE* log, steamlink::UiState& state);
     bool running() const { return socket_ >= 0; }
     bool ready() const { return ready_; }
+    bool media_ready() const { return media_negotiation_complete_; }
     // Host-requested key rotation (proof update_secret): the new key is
     // SHA256 of the encrypted proof response; the caller persists it.
     bool take_rotated_key(steamlink::Bytes& key);
@@ -97,6 +99,7 @@ public:
         remote_ended_ = false;
         return value;
     }
+    bool remote_disconnected() const { return remote_disconnected_; }
     const std::string& remote_end_detail() const { return remote_end_detail_; }
     // ---- Audio (Raw PCM -> sceAudioOut) ----
     // Audio is only usable with both a device handle and the thread that
@@ -218,7 +221,7 @@ private:
     std::uint32_t stream_port_ = 0;
     std::uint32_t stream_transport_ = 0;
     std::uint64_t last_send_ = 0;
-    std::uint64_t deadline_ = 0;
+    steamlink::ConnectDeadline connect_deadline_;
     std::uint64_t last_media_send_ = 0;
     std::uint64_t last_keep_alive_ = 0;
     std::uint64_t media_send_counter_ = 0;
@@ -294,7 +297,7 @@ private:
     std::uint64_t audio_last_log_us_ = 0;
     // Remote-end detection: StopVideoData starts a grace period because the
     // host also stops/starts video when the user changes games.
-    bool remote_ended_ = false;
+    bool remote_ended_ = false, remote_disconnected_ = false;
     std::string remote_end_detail_;
     std::uint64_t video_stop_us_ = 0;
     std::uint64_t media_last_rx_us_ = 0;
@@ -332,6 +335,7 @@ private:
     volatile unsigned video_au_read_ = 0;
     volatile bool video_thread_stop_ = false;
     bool video_thread_running_ = false;
+    bool video_thread_exited_ = true;
     OrbisPthread video_thread_{};
     std::uint64_t video_au_submitted_ = 0;
     std::uint64_t video_au_decoded_ = 0;
@@ -402,6 +406,7 @@ private:
     // to 24 frames, which is what the console tested as input delay).
     OrbisPthread video_convert_thread_{};
     bool video_convert_thread_running_ = false;
+    bool video_convert_thread_exited_ = true;
     // Single-slot hand-off: 0 = idle, 1 = a decoded frame is ready to convert.
     volatile unsigned convert_job_state_ = 0;
     unsigned convert_job_frame_buffer_ = 0;
@@ -433,7 +438,7 @@ private:
     std::uint64_t video_frames_received_ = 0;
     std::uint64_t video_frame_serial_ = 0;
     std::uint64_t last_picture_us_ = 0, video_started_us_ = 0;
-    std::uint64_t recovery_requested_us_ = 0;
+    std::uint64_t recovery_requested_us_ = 0, decoder_stop_requested_us_ = 0;
     unsigned picture_recoveries_ = 0, decoder_restarts_ = 0;
     bool picture_recovery_requested_ = false, decoder_restarted_for_freeze_ = false;
     // Requested stream parameters (H.264 by default; Raw NV12 is the

@@ -55,12 +55,14 @@ enum class UiAction {
     pair_resend,
     play,          // start the streaming session
     play_cancel,
+    play_retry,
     host_next,     // cycle the discovered host (Square)
     host_favorite,
     host_rename,
     host_select,   // pick the focused host in the computers page
     stream_end,    // overlay: leave the session locally
     recover_picture,
+    stream_reconnect,
     overlay_audio_toggle,
     guide_pulse,   // overlay: open the Steam interface on the PC
     net_test,      // measure the LAN round trip to the selected host
@@ -74,6 +76,7 @@ enum class UiAction {
 };
 enum class PairStatus { idle, waiting, in_progress, success, failed, timeout };
 enum class NetTestState { idle, running, good, limited, bad };
+enum class PictureRecovery { idle, requesting, restarting, recovered, reconnect };
 
 enum class VideoPreset : unsigned { wifi_720p, full_1080p, wifi_1080p };
 
@@ -104,6 +107,7 @@ struct UiHostEntry {
     bool online = true, favorite = false;
     unsigned discovery_index = 0;
     std::string alias = {};
+    std::string saved_address = {};
 };
 struct UiState {
     UiPage page = UiPage::home;
@@ -122,7 +126,7 @@ struct UiState {
     std::string address;
     unsigned host_count = 0;
     unsigned selected_host = 0;
-    std::string host_slot, host_alias;
+    std::string host_slot, host_alias, preferred_pc_name;
     std::string target = "255.255.255.255";
     std::uint16_t host_port = 0;
     // Computers page entries, including saved PCs absent from discovery.
@@ -135,6 +139,7 @@ struct UiState {
     // Session (NativeStreaming).
     bool stream_pending = false;
     bool session_ready = false;
+    bool media_ready = false;
     bool video_started = false;
     std::string stream_detail;
     // Live session stats (heartbeat).
@@ -146,6 +151,7 @@ struct UiState {
     std::uint64_t picture_age_ms = 0;
     std::uint64_t video_gaps = 0, media_queue_drops = 0;
     unsigned picture_recoveries = 0, decoder_restarts = 0;
+    PictureRecovery picture_recovery = PictureRecovery::idle;
     // Audio status and settings.
     bool audio_enabled = true;
     VideoPreset video_preset = VideoPreset::full_1080p;
@@ -169,11 +175,14 @@ struct UiState {
     // Message page.
     std::string message_title;
     std::string message_body;
+    bool stream_retry_available = false;
 };
 struct UiAssets {
     std::vector<std::uint8_t> background;
     std::vector<std::uint8_t> font;
 };
+// Keep the highlighted PC (or the side action) during discovery updates.
+void ui_refresh_computers(UiState& state, std::vector<UiHostEntry> hosts);
 // Button mask matches OrbisPadButton. Caller passes newly pressed edges only.
 UiAction ui_input(UiState& state, std::uint32_t pressed);
 bool ui_assets_valid(const UiAssets& assets);
@@ -182,11 +191,10 @@ bool ui_assets_valid(const UiAssets& assets);
 bool ui_state_equal(const UiState& a, const UiState& b);
 bool ui_render(std::uint32_t* pixels, std::size_t count, const UiAssets& assets, const UiState& state);
 // Streaming overlay drawn on top of a converted video frame (BGRA device
-// space). Dims the picture and draws the local controls; used only while the
-// session is live.
+// space). The picture outside the panels remains visible.
 struct UiOverlayRegion { int x, y, width, height; };
 inline constexpr UiOverlayRegion ui_overlay_regions[] = {
-    {64, 170, 512, 330}, // stream statistics
+    {64, 170, 512, 370}, // stream statistics
     {608, 118, 608, 484}, // controls and button hints
 };
 void ui_render_overlay(std::uint32_t* pixels, std::size_t count, const UiAssets& assets, const UiState& state);

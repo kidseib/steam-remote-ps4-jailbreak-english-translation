@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 class NativeDiscovery {
 public:
@@ -24,12 +25,12 @@ public:
     // physical 0.37 test streamed to a second PC and the host answered
     // unauthorized). Every responder is kept, the client pairs/streams with
     // the selected one, and Square cycles the selection in the UI.
-    unsigned host_count() const { return host_count_; }
+    unsigned host_count() const { return static_cast<unsigned>(hosts_.size()); }
     steamlink::UiHostEntry computer(unsigned index) const;
     unsigned host_index() const { return selected_; }
     void select_next(steamlink::UiState& state);
     // Select a specific discovered host (computers page).
-    void select_host(unsigned index, steamlink::UiState& state);
+    bool select_host(const steamlink::UiHostEntry& host, steamlink::UiState& state);
     // LAN round-trip test against the selected host: sends one directed
     // discovery query and measures how long the status reply takes.
     void start_network_test(steamlink::UiState& state);
@@ -48,10 +49,9 @@ private:
         std::uint16_t port = 0;
         bool streaming = false;
         std::uint64_t client_id = 0;
+        std::uint64_t last_seen = 0;
     };
-    static constexpr unsigned max_hosts_ = 4;
-    HostInfo hosts_[max_hosts_]{};
-    unsigned host_count_ = 0;
+    std::vector<HostInfo> hosts_;
     unsigned selected_ = 0;
     bool manual_selection_ = false;
     std::string preferred_address_;
@@ -59,6 +59,7 @@ private:
     FILE* log_ = nullptr;
     int socket_ = -1, pool_ = -1;
     std::uint64_t id_ = 0, instance_ = 0, next_query_ = 0;
+    unsigned query_sequence_ = 0;
     std::uint64_t host_client_id_ = 0;
     std::uint32_t target_ = 0;
     unsigned heartbeats_ = 0;
@@ -66,6 +67,7 @@ private:
     std::string mac_hex_;
     // Directed LAN round-trip test (Teste de rede).
     bool net_test_running_ = false;
+    std::uint64_t net_test_host_id_ = 0;
     std::uint64_t net_test_send_us_ = 0;
     std::uint64_t net_test_deadline_us_ = 0;
     steamlink::NetTestState net_test_state_ = steamlink::NetTestState::idle;

@@ -1,4 +1,5 @@
 #include "steamlink/ui.hpp"
+#include "steamlink/connection.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <vector>
@@ -42,6 +43,25 @@ int main() {
     check(navigation.update(0,down,128,255,false,1003000)==0, "gameplay does not synthesize navigation");
     check(navigation.update(cross,0,128,128,false,1004000)==cross, "gameplay preserves button presses");
 
+    using steamlink::ConnectStage;
+    steamlink::ConnectDeadline deadline;
+    deadline.reset(1000);
+    check(!deadline.failure(20000999) && deadline.failure(20001000),
+        "a host that never answers reaches its own deadline");
+    deadline.reset(1000);
+    deadline.advance(ConnectStage::media,9000000);
+    deadline.advance(ConnectStage::media,18000000);
+    check(!deadline.failure(20999999) && deadline.failure(21000000),
+        "accepted session times out without media and duplicate replies do not extend it");
+    deadline.advance(ConnectStage::picture,21000000);
+    deadline.advance(ConnectStage::media,24000000);
+    check(!deadline.failure(35999999) && deadline.failure(36000000),
+        "negotiated audio without a picture reaches the first-frame deadline");
+    deadline.advance(ConnectStage::playing,36000000);
+    check(!deadline.failure(60000000),"a playing session has no startup deadline");
+    deadline.reset(60000000);
+    check(deadline.stage()==ConnectStage::steam && !deadline.failure(61000000),
+        "retry begins a fresh connection");
     steamlink::UiState state=ready_state();
     // Home: the hero action starts pairing when the PC is not paired yet.
     state.focus=0;
@@ -165,6 +185,30 @@ int main() {
     check(state.focus==2,"right switches from the cards to the actions");
     steamlink::ui_input(state,left);
     check(state.focus==0,"left switches back to the cards");
+    // A saved PC retains focus if it goes offline and moves to a new IP.
+    const steamlink::UiHostEntry ally{"ALLY","192.168.0.30",true,true,true,false,0,"ROG Ally","192.168.0.30"};
+    auto sleeping=ally;
+    sleeping.online=false;
+    auto moved=ally;
+    moved.address="192.168.0.40";
+    const steamlink::UiHostEntry desktop{"DESKTOP","192.168.0.31",true,true};
+    const steamlink::UiHostEntry laptop{"LAPTOP","192.168.0.32",true,true};
+    state.hosts={ally,desktop,laptop}; state.focus=0;
+    steamlink::ui_refresh_computers(state,{laptop,desktop,sleeping});
+    check(state.focus==2 && !state.hosts[state.focus].online,"focus follows the offline Ally");
+    steamlink::ui_refresh_computers(state,{laptop,moved,desktop});
+    check(state.focus==1 && state.hosts[state.focus].address=="192.168.0.40",
+        "focus follows the saved Ally to its new address");
+    state.focus=4;
+    steamlink::ui_refresh_computers(state,{laptop,moved});
+    check(state.focus==3,"Rescan stays focused when a computer disappears");
+    state.page=steamlink::UiPage::message;
+    state.stream_retry_available=true;
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::play_retry &&
+          state.page==steamlink::UiPage::message,"connection failure offers an explicit retry");
+    steamlink::ui_input(state,circle_button);
+    check(state.page==steamlink::UiPage::home,"back dismisses the connection failure");
+    state.page=steamlink::UiPage::computers; state.focus=0;
     // No hosts: the page offers a real rescan and the discovery animation.
     state.hosts={{"LAPTOP","192.168.0.25",false,true,false,false,0,"ROG Ally"}};
     state.searching=true;
@@ -283,6 +327,9 @@ int main() {
         "the overlay renders with no live video frame");
     state.overlay_focus=0;
     steamlink::ui_input(state,up);
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::stream_reconnect &&
+          state.stream_overlay,"overlay can reconnect to the current PC");
+    steamlink::ui_input(state,up);
     check(steamlink::ui_input(state,cross)==steamlink::UiAction::overlay_audio_toggle &&
           state.stream_overlay, "menu audio has its own action and keeps the overlay open");
     auto audible=state;
@@ -298,14 +345,15 @@ int main() {
     // Stage text follows the real negotiation state.
     state.session_ready=false; state.stream_pending=true; state.video_started=false;
     state.stream_fps=0;
-    check(steamlink::ui_stage_text(state).find("Authorizing")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("Waiting for Steam")!=std::string::npos,
         "stage text reports authorization");
     state.session_ready=true;
-    check(steamlink::ui_stage_text(state).find("Negotiating")!=std::string::npos,
+    check(steamlink::ui_stage_text(state).find("Opening media")!=std::string::npos,
         "stage text reports negotiation");
-    state.video_started=true;
+    state.media_ready=true;
     check(steamlink::ui_stage_text(state).find("first video frame")!=std::string::npos,
         "stage text waits for the first frame");
+    state.video_started=true;
     state.stream_fps=60;
     check(steamlink::ui_stage_text(state).find("Receiving")!=std::string::npos,
         "stage text reports the running video");

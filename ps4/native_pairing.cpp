@@ -180,11 +180,12 @@ void NativePairing::list_computers(std::vector<steamlink::UiHostEntry>& computer
         host.paired = true;
         host.favorite = peers_[index].favorite;
         host.alias = peers_[index].alias;
+        host.saved_address = peers_[index].address;
     }
     for (std::size_t i = 0; i < peers_.size(); ++i) {
         const auto& peer = peers_[i];
         if (!seen[i])
-            computers.push_back({peer.hostname, peer.address, false, true, false, peer.favorite, 0, peer.alias});
+            computers.push_back({peer.hostname, peer.address, false, true, false, peer.favorite, 0, peer.alias, peer.address});
     }
     std::stable_sort(computers.begin(), computers.end(), [](const auto& a, const auto& b) {
         if (a.favorite != b.favorite) return a.favorite;
