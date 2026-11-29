@@ -14,6 +14,18 @@ const compiler = process.env.CLANG ?? 'clang';
 const linker = process.env.LLD ?? 'ld.lld';
 const config = ps4BuildConfig(root);
 const { output } = config;
+let sourceRevision = 'Unknown';
+if (existsSync(join(root, '.git'))) {
+  const readGit = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const revision = readGit(['rev-parse', '--short=12', 'HEAD']);
+  const commit = revision.stdout?.trim();
+  if (revision.status === 0 && /^[a-f0-9]{12,40}$/.test(commit)) {
+    sourceRevision = commit;
+    const worktree = readGit(['status', '--porcelain', '--untracked-files=normal']);
+    if (worktree.status !== 0) sourceRevision += '-unverified';
+    else if (worktree.stdout.trim()) sourceRevision += '-modified';
+  }
+}
 mkdirSync(output, { recursive: true });
 function run(command, args, cwd = root, environment = {}) {
   console.log(command, ...args);
@@ -23,7 +35,9 @@ function run(command, args, cwd = root, environment = {}) {
 }
 const common = ['--target=x86_64-pc-freebsd12-elf', '-fPIC',
   '-funwind-tables', '-O2', '-Wall', '-Wextra', '-D_POSIX_C_SOURCE=200809L',
-  '-DSTEAMLINK_BUILD_VERSION="' + config.version + '"',
+  `-DSTEAMLINK_BUILD_VERSION="${config.version}"`,
+  `-DSTEAMLINK_SOURCE_REVISION="${sourceRevision}"`,
+  `-DSTEAMLINK_PS4_TITLE_ID="${config.titleId}"`,
   '-I', join(root, 'include'),
   '-isystem', join(sdk, 'include')];
 const objects = [];
@@ -102,7 +116,7 @@ if (process.argv.includes('--pkg')) {
     return { name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   });
   writeFileSync(join(output, 'manifest.json'), JSON.stringify({
-    application: config.title, version: config.version, release_package: config.releaseName,
+    application: config.title, version: config.version, source_revision: sourceRevision, release_package: config.releaseName,
     target: JSON.parse(readFileSync(join(root, 'ps4', 'target.json'), 'utf8')),
     validation: 'PkgTool.Core pkg_validate completed', artifacts,
   }, null, 2) + '\n');

@@ -28,7 +28,14 @@ assert.match(validation, /\[OK\].*PKG Header Signature/);
 const elf = run(tool('readoelf'), ['-h', join(output, 'probe.oelf')]);
 assert.match(elf, /SCE Executable/);
 assert.match(elf, /EM_X86_64/);
-const layout = inspectOrbisElf(readFileSync(join(output, 'probe.oelf')));
+const executable = readFileSync(join(output, 'probe.oelf'));
+const layout = inspectOrbisElf(executable);
+const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+if (!config.boot) {
+  const buildInfo = `SteamLink PS4 UI ${config.version} initializing\n` +
+    `Source revision: ${manifest.source_revision}\nPS4 title ID: ${config.titleId}\n`;
+  assert.ok(executable.includes(buildInfo), 'Executable build identity does not match the package manifest');
+}
 const temporary = mkdtempSync(join(output, 'verify-'));
 const files = ['eboot.bin', 'sce_sys/about/right.sprx', 'sce_module/libc.prx', 'sce_module/libSceFios2.prx',
   ...(config.boot?[]:['assets/images/ui-background.bgra','assets/images/ui-font-alpha.bin'])];
@@ -48,6 +55,7 @@ try {
   writeFileSync(join(output, 'verification.json'), JSON.stringify({
     package: config.contentId + '.pkg',
     release_package: config.releaseName,
+    source_revision: manifest.source_revision,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     pkg_validation: 'pass', orbis_elf_header: 'pass', orbis_segment_layout: layout, extracted_files_match: files,
     user_icon_match: 'pass',

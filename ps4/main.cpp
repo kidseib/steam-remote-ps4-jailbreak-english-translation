@@ -7,6 +7,7 @@
 #include <orbis/ImeDialog.h>
 #include <orbis/Sysmodule.h>
 #include "ui_backend.hpp"
+#include "steamlink/build_info.hpp"
 #include "native_discovery.hpp"
 #include "native_pairing.hpp"
 #include "native_streaming.hpp"
@@ -95,7 +96,12 @@ bool save_options(bool audio_enabled, const steamlink::PcPreferences& settings) 
 int main() {
     install_termination_handlers();
     FILE* log=std::fopen("/data/steamlink-ui.log","w");
-    if(log) { std::setvbuf(log,nullptr,_IONBF,0); std::fprintf(log,"SteamLink PS4 UI " STEAMLINK_BUILD_VERSION " initializing\n"); }
+    if(log) {
+        std::setvbuf(log,nullptr,_IONBF,0);
+        std::fprintf(log,"SteamLink PS4 UI " STEAMLINK_BUILD_VERSION " initializing\n"
+            "Source revision: " STEAMLINK_SOURCE_REVISION "\n"
+            "PS4 title ID: " STEAMLINK_PS4_TITLE_ID "\n");
+    }
     Ps4Display display;
     if(!display.initialize(log)) idle_after_error(log,"SteamLink: Could not initialize the display. See /data/steamlink-ui.log.");
     Ps4Controller controller;

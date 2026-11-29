@@ -5,11 +5,12 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current preview is **1.0.42**.
+[Latest stable release](https://github.com/kidseib/steam-remote-ps4-jailbreak-english-translation/releases/latest) · [1.0.43 preview](https://github.com/kidseib/steam-remote-ps4-jailbreak-english-translation/releases/tag/v1.0.43-en)
 
 ## AI assistance and upstream credit
 
-This fork is based on the PS4 homebrew client by raulllima and its contributors.
+raulllima and contributors created the original PS4 homebrew client. kidseib
+maintains the English fork.
 OpenAI Codex assisted with translating the Portuguese interface, console
 messages, diagnostics, and documentation into English. Codex also helped
 implement and test later fork changes, including saved pairings for multiple PCs,
@@ -18,9 +19,12 @@ The upstream project and its contributors retain credit for the original client.
 [Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
 
 The fork maintainer reported that the English interface worked on a physical
-PS4. The v1.0.42 package passed automated host tests and PS4 package verification.
+PS4. The v1.0.43 package passed automated host tests and PS4 package verification.
 The new recovery controls, PC profiles, touchpad gestures, and streaming presets
 still need a live PS4 test.
+
+For bug reports, open **Settings → About** and include the version and source
+revision. The same fields appear at the top of `/data/steamlink-ui.log`.
 
 ## Requirements
 
@@ -31,7 +35,7 @@ still need a live PS4 test.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.42.pkg` from the Releases page.
+1. Open a release above and download its `SteamLinkPs4_*.pkg` from **Assets**.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -128,7 +132,10 @@ prebuffering, continuous playback, and shutdown.
 
 ## Building
 
-### Requirements
+#For bug reports, open **Settings → About** and include the version and source
+revision. The same fields appear at the top of `/data/steamlink-ui.log`.
+
+## Requirements
 
 - Node.js 22+
 - [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
@@ -155,7 +162,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.42/video/`.
+written to `ps4/build/v1.0.43/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -163,7 +170,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.42.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.43.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

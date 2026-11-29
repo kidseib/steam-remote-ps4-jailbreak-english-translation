@@ -34,6 +34,7 @@ enum class UiPage {
     connecting,  // "Connecting to your computer..." with real stages
     streaming,   // live video (plus the local overlay)
     message,     // friendly notice
+    about,       // package build details and project credits
 };
 class UiNavigationRepeat {
 public:

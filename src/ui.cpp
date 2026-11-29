@@ -1,4 +1,5 @@
 #include "steamlink/ui.hpp"
+#include "steamlink/build_info.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,9 @@
 
 namespace steamlink {
 namespace {
+constexpr unsigned settings_about_focus = 9;
+constexpr unsigned settings_item_count = settings_about_focus + 1;
+
 // ---- Design tokens ---------------------------------------------------------
 // One place for the Steam Link look: deep blue gradient background, translucent
 // blue cards, a single accent blue for the primary action and cyan for the
@@ -447,6 +451,9 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
         switch(s.page) {
         case UiPage::pairing: s.page=UiPage::home; s.focus=0; return UiAction::pair_cancel;
         case UiPage::connecting: s.page=UiPage::home; s.focus=0; return UiAction::play_cancel;
+        case UiPage::about:
+            s.page=UiPage::settings; s.focus=settings_about_focus;
+            return UiAction::none;
         case UiPage::home: return UiAction::none;
         default: s.page=UiPage::home; s.focus=0; return UiAction::none;
         }
@@ -499,8 +506,8 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
     if(s.page==UiPage::settings) {
         if(s.focus==7 && (pressed&left)) return UiAction::touchpad_slower;
         if(s.focus==7 && (pressed&right)) return UiAction::touchpad_faster;
-        if(pressed&(down|right)) s.focus=(s.focus+1)%9;
-        if(pressed&(up|left)) s.focus=(s.focus+8)%9;
+        if(pressed&(down|right)) s.focus=(s.focus+1)%settings_item_count;
+        if(pressed&(up|left)) s.focus=(s.focus+settings_item_count-1)%settings_item_count;
         if(pressed&cross) {
             switch(s.focus) {
             case 0:
@@ -513,6 +520,7 @@ UiAction ui_input(UiState& s,std::uint32_t pressed) {
             case 6: return UiAction::big_picture_toggle;
             case 7: return UiAction::touchpad_mouse_cycle;
             case 8: return UiAction::cursor_size_toggle;
+            case settings_about_focus: s.page=UiPage::about; s.focus=0; return UiAction::none;
             default: s.page=UiPage::help; return UiAction::none;
             }
         }
@@ -570,7 +578,9 @@ bool host_lists_equal(const std::vector<UiHostEntry>& a,const std::vector<UiHost
 // idle. A page that does show a field must still compare it, so each branch
 // mirrors its render_* function exactly.
 bool ui_state_equal(const UiState& a,const UiState& b) {
-    if(a.page!=b.page || a.focus!=b.focus || a.video_preset!=b.video_preset || a.host_alias!=b.host_alias) return false;
+    if(a.page!=b.page) return false;
+    if(a.page!=UiPage::about &&
+        (a.focus!=b.focus || a.video_preset!=b.video_preset || a.host_alias!=b.host_alias)) return false;
     switch(a.page) {
     case UiPage::home:
         // Hero card, three status rows and the notice strip.
@@ -621,6 +631,7 @@ bool ui_state_equal(const UiState& a,const UiState& b) {
             a.stream_fps==b.stream_fps && a.video_queue==b.video_queue &&
             a.session_ready==b.session_ready && a.video_started==b.video_started &&
             a.stream_pending==b.stream_pending && a.stream_detail==b.stream_detail;
+    case UiPage::about: return true;
     case UiPage::message:
         return a.message_title==b.message_title && a.message_body==b.message_body;
     }
@@ -769,12 +780,8 @@ void render_pairing(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 }
 
 void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-#ifdef STEAMLINK_BUILD_VERSION
     page_header(p,a,"Settings",s.paired?"Profile: "+(s.host_alias.empty()?s.hostname:s.host_alias):
         "Default settings  |  Version " STEAMLINK_BUILD_VERSION);
-#else
-    page_header(p,a,"Settings","English build");
-#endif
     struct CardInfo { const char* label; std::string value; int icon; };
     const CardInfo cards[3]={
         {"Computer",s.host_found?(s.host_alias.empty()?s.hostname:s.host_alias):"No PC",0},
@@ -801,17 +808,42 @@ void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         {"Start in Big Picture",s.start_in_big_picture?"On":"Off (Desktop)",theme::text_dim},
         {"Touchpad Mouse",s.touchpad_mouse==0?"Off":"< "+std::to_string(s.touchpad_mouse)+"% >",theme::text_dim},
         {"Pointer Size",s.small_cursor?"Small (PS4)":"Host",theme::text_dim},
+        {"About","Build details and credits",theme::text_dim},
     };
+    static_assert(3+sizeof(rows)/sizeof(rows[0])==settings_item_count);
     for(unsigned i=0;i<sizeof(rows)/sizeof(rows[0]);++i) {
-        const int y=376+int(i)*46;
+        const int y=376+int(i)*40;
         const bool selected=s.focus==3+i;
-        row_panel(p,64,y,1152,43,selected);
+        row_panel(p,64,y,1152,38,selected);
         text_body(p,a,rows[i].label,88,y+1,theme::text);
-        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+14,rows[i].color);
-        if(i<3) icon_chevron_right(p,1176,y+10,24,theme::text_dim);
+        text_caption(p,a,rows[i].value,1216-width_caption(rows[i].value)-44,y+11,rows[i].color);
+        if(i<3 || 3+i==settings_about_focus) icon_chevron_right(p,1176,y+10,24,theme::text_dim);
     }
     footer_hint(p,a,s.focus==7?"Left / Right: Sensitivity  |  X: On / Off  |  Circle: Back":
         "X: Select  |  Circle: Back");
+}
+
+void render_about(std::uint32_t* p,const UiAssets& a) {
+    page_header(p,a,"About","Steam Link PS4 English fork");
+
+    const auto entry=[&](int x,int y,const char* label,const char* value) {
+        text_caption(p,a,label,x,y,theme::text_dim);
+        text_body(p,a,value,x,y+26,theme::text);
+    };
+    row_panel(p,64,170,552,374,false);
+    text_body(p,a,"Build Information",92,192,theme::text);
+    entry(92,252,"Version",build_version);
+    entry(92,336,"Source revision",source_revision);
+    entry(92,420,"PS4 title ID",ps4_title_id);
+
+    row_panel(p,640,170,576,374,false);
+    text_body(p,a,"Credits",668,192,theme::text);
+    entry(668,252,"Original PS4 client","raulllima and contributors");
+    entry(668,336,"English fork and maintenance","kidseib");
+    entry(668,420,"AI-assisted translation and development","OpenAI Codex");
+
+    text_caption(p,a,"Include the version and source revision when reporting a problem.",64,584,theme::text_dim);
+    footer_hint(p,a,"Circle: Back to Settings");
 }
 
 void render_presets(std::uint32_t* p,const UiAssets& a,const UiState& s) {
@@ -939,6 +971,7 @@ bool ui_render(std::uint32_t* pixels,std::size_t count,const UiAssets& a,const U
     case UiPage::computers: render_computers(pixels,a,s); break;
     case UiPage::pairing: render_pairing(pixels,a,s); break;
     case UiPage::settings: render_settings(pixels,a,s); break;
+    case UiPage::about: render_about(pixels,a); break;
     case UiPage::presets: render_presets(pixels,a,s); break;
     case UiPage::advanced: render_advanced(pixels,a,s); break;
     case UiPage::help: render_help(pixels,a,s); break;

@@ -113,6 +113,16 @@ int main() {
     state.focus=5;
     steamlink::ui_input(state,cross);
     check(state.page==steamlink::UiPage::help,"help row opens help");
+    steamlink::ui_input(state,options);
+    steamlink::ui_input(state,up);
+    check(steamlink::ui_input(state,cross)==steamlink::UiAction::none && state.page==steamlink::UiPage::about,
+        "About opens from the last Settings row");
+    auto updated_about=state;
+    updated_about.host_alias="ROG Ally";
+    check(steamlink::ui_state_equal(state,updated_about),"discovery changes leave the About page unchanged");
+    steamlink::ui_input(state,circle_button);
+    check(state.page==steamlink::UiPage::settings && state.focus==9,
+        "About returns to its row in Settings");
     // Each preset is selectable and affects the next stream.
     state.page=steamlink::UiPage::presets;
     for (unsigned i=0;i<3;++i) {
@@ -210,7 +220,7 @@ int main() {
         steamlink::UiPage::home,steamlink::UiPage::computers,steamlink::UiPage::pairing,
         steamlink::UiPage::settings,steamlink::UiPage::presets,steamlink::UiPage::advanced,
         steamlink::UiPage::help,steamlink::UiPage::connecting,steamlink::UiPage::streaming,
-        steamlink::UiPage::message,
+        steamlink::UiPage::message,steamlink::UiPage::about,
     };
     state=ready_state();
     state.hostname.assign(10000,'\xff'); // hostile length stays within bounds
