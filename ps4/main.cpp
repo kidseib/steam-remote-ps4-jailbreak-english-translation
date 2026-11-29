@@ -92,7 +92,6 @@ int main() {
         streaming.attach_display_slots(slots,slot_count);
     }
     pairing.load_identity(log,sceKernelGetProcessTime());
-    state.paired=pairing.paired();
     load_options(state);
     // The audio port belongs to the signed-in console user and follows the
     // settings toggle (Raw PCM codec 1 or audio disabled).
@@ -128,15 +127,20 @@ int main() {
         state.notice_bad=bad;
         restart_discovery();
     };
+    std::string session_address, session_hostname;
     const auto start_session=[&]() {
         state.session_ready=false;
         state.video_started=false;
         state.stream_detail.clear();
         state.notice.clear();
         state.page=steamlink::UiPage::connecting;
-        if(!streaming.start(log,state,state.address,state.host_port,pairing.persistent_key(),
-                pairing.device_id(),discovery.host_client_id(),pairing.request_id(),
-                sceKernelGetProcessTime(),pairing.take_socket())) {
+        session_address=state.address;
+        session_hostname=state.hostname;
+        const auto key=pairing.persistent_key(session_address,session_hostname);
+        const int reuse_socket=pairing.take_socket();
+        if(!streaming.start(log,state,session_address,state.host_port,key,
+                pairing.device_id(),discovery.host_client_id(),reuse_socket>=0?pairing.request_id():0,
+                sceKernelGetProcessTime(),reuse_socket)) {
             notify("SteamLink: Could not start the streaming session.");
             state.page=steamlink::UiPage::home;
             state.notice=state.stream_detail.empty()?"Could not start streaming. Press X to retry.":state.stream_detail;
@@ -193,14 +197,14 @@ int main() {
             break;
         case steamlink::UiAction::host_next:
             discovery.select_next(state);
-            state.paired=pairing.paired() && pairing.matches_host(state.address,state.hostname);
+            state.paired=pairing.matches_host(state.address,state.hostname);
             if(log) std::fprintf(log,"UI host selection=%u/%u host=%s address=%s paired=%d\n",
                 discovery.host_index()+1,discovery.host_count(),state.hostname.c_str(),
                 state.address.c_str(),state.paired?1:0);
             break;
         case steamlink::UiAction::host_select:
             discovery.select_host(state.selected_host,state);
-            state.paired=pairing.paired() && pairing.matches_host(state.address,state.hostname);
+            state.paired=pairing.matches_host(state.address,state.hostname);
             if(log) std::fprintf(log,"UI host selected=%u/%u host=%s address=%s paired=%d\n",
                 discovery.host_index()+1,discovery.host_count(),state.hostname.c_str(),
                 state.address.c_str(),state.paired?1:0);
@@ -266,13 +270,11 @@ int main() {
         if(pressed && log) std::fprintf(log,"UI input=0x%x page=%d focus=%u overlay=%d\n",
             unsigned(pressed),int(state.page),state.focus,state.stream_overlay?1:0);
         discovery.tick(state);
-        // Pairing is per host: a second Steam PC on the LAN must offer pairing
-        // instead of being streamed to with a key that was never issued for it
-        // (the physical 0.37 test streamed to a second PC, got unauthorized and
-        // the stored authorization was wiped for nothing).
-        state.paired=pairing.paired() && pairing.matches_host(state.address,state.hostname);
+        for(auto& host:state.hosts)
+            host.paired=pairing.matches_host(host.address,host.hostname);
+        state.paired=pairing.matches_host(state.address,state.hostname);
         pairing.tick(log,state);
-        if(diagnostic_autoplay && !diagnostic_autoplay_started && pairing.paired() && state.host_found) {
+        if(diagnostic_autoplay && !diagnostic_autoplay_started && state.paired && state.host_found) {
             diagnostic_autoplay_started=true;
             if(log) std::fprintf(log,"diagnostic autoplay starting authorized session\n");
             start_session();
@@ -303,8 +305,7 @@ int main() {
             if(log) std::fprintf(log,"UI stream stopped: page left streaming while running\n");
         }
         if(streaming.take_unauthorized()) {
-            if(pairing.matches_host(state.address,state.hostname)) {
-                pairing.clear_authorization(log);
+            if(pairing.clear_authorization(session_address,session_hostname,log)) {
                 state.paired=false;
                 notify("SteamLink: Authorization expired. Press X to pair again.");
                 leave_session("Authorization expired. Press X to pair again.",true);
@@ -319,7 +320,7 @@ int main() {
             }
         }
         steamlink::Bytes rotated;
-        if(streaming.take_rotated_key(rotated)) pairing.update_persistent_key(rotated,log);
+        if(streaming.take_rotated_key(rotated)) pairing.update_persistent_key(session_address,session_hostname,rotated,log);
         if(state.pair_status!=last_pair_status) {
             last_pair_status=state.pair_status;
             if(state.pair_status==steamlink::PairStatus::success) {

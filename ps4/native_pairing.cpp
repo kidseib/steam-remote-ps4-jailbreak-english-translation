@@ -4,7 +4,7 @@
 #include "steamlink/x25519.hpp"
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
+#include <utility>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <orbis/Net.h>
@@ -12,13 +12,14 @@
 
 namespace {
 constexpr const char* identity_path = "/data/steamlink-device.txt";
+constexpr const char* identity_temp_path = "/data/steamlink-device.tmp";
 constexpr const char* device_name = "Steam Link PS4";
 constexpr const char* device_model = "PS4 Slim";
 constexpr std::uint64_t resend_interval_us = 3000000ull;
 constexpr std::uint64_t attempt_timeout_us = 300000000ull;
 
 std::string read_line_value(FILE* file, const char* key) {
-    char line[512];
+    char line[4096];
     const std::size_t key_length = std::strlen(key);
     while (std::fgets(line, sizeof(line), file)) {
         if (std::strncmp(line, key, key_length) == 0 && line[key_length] == '=') {
@@ -29,6 +30,13 @@ std::string read_line_value(FILE* file, const char* key) {
         }
     }
     return {};
+}
+bool same_hostname(const std::string& first, const std::string& second) {
+    if (first.empty() || first.size() != second.size()) return false;
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+    for (std::size_t i = 0; i < first.size(); ++i)
+        if (lower(first[i]) != lower(second[i])) return false;
+    return true;
 }
 steamlink::Bytes device_id_bytes(std::uint64_t value) {
     steamlink::Bytes out(8, 0);
@@ -41,32 +49,47 @@ steamlink::Bytes device_id_bytes(std::uint64_t value) {
 void NativePairing::load_identity(FILE* log, std::uint64_t seed) {
     log_ = log;
     rng_ = steamlink::Rng(seed);
-    std::string serial, device_id_hex, key_hex, host, hostname, steamid_text, protocol;
+    identity_ = {};
+    peers_.clear();
+    std::string serial, device_id_hex, protocol;
     if (FILE* file = std::fopen(identity_path, "r")) {
         // read_line_value scans forward, so keys must be read in file order
         // (protocol is the first line).
         protocol = read_line_value(file, "protocol");
         serial = read_line_value(file, "serial");
         device_id_hex = read_line_value(file, "device_id");
-        key_hex = read_line_value(file, "persistent_key");
-        host = read_line_value(file, "host");
-        hostname = read_line_value(file, "hostname");
-        steamid_text = read_line_value(file, "steamid");
+        const auto key_hex = read_line_value(file, "persistent_key");
+        const auto address = read_line_value(file, "host");
+        const auto hostname = read_line_value(file, "hostname");
+        read_line_value(file, "steamid"); // legacy metadata, before additional peers
+        if (protocol == "3") {
+            steamlink::Bytes key;
+            if (!address.empty() && steamlink::from_hex(key_hex, key) && key.size() == 32)
+                peers_.push_back({address, hostname, std::move(key)});
+            // Additional records use hex for the hostname so delimiters and
+            // whitespace never affect parsing.
+            for (auto record = read_line_value(file, "peer"); !record.empty();
+                 record = read_line_value(file, "peer")) {
+                const auto first = record.find('|');
+                const auto last = record.rfind('|');
+                if (first == std::string::npos || first == last || first == 0) continue;
+                steamlink::Bytes name, peer_key;
+                if (last != first + 1 &&
+                    !steamlink::from_hex(record.substr(first + 1, last - first - 1), name)) continue;
+                if (!steamlink::from_hex(record.substr(last + 1), peer_key) || peer_key.size() != 32) continue;
+                peers_.push_back({record.substr(0, first), std::string(name.begin(), name.end()),
+                    std::move(peer_key)});
+            }
+        }
         std::fclose(file);
     }
-    steamlink::Bytes loaded_id, loaded_key;
+    steamlink::Bytes loaded_id;
     if (steamlink::from_hex(device_id_hex, loaded_id) && loaded_id.size() == 8)
         for (const auto byte : loaded_id) identity_.device_id = (identity_.device_id << 8) | byte;
     identity_.serial = serial.size() == 32 ? serial : std::string();
-    // Protocol 3 = validated pairing (device id used as the broadcast client
-    // id everywhere); older files must re-pair once.
-    if (protocol == "3" && steamlink::from_hex(key_hex, loaded_key) && loaded_key.size() == 32)
-        identity_.persistent_key = loaded_key;
-    paired_host_ = host;
-    paired_hostname_ = hostname;
-    if (!steamid_text.empty()) paired_steamid_ = std::strtoull(steamid_text.c_str(), nullptr, 10);
     const bool fresh = identity_.serial.empty() || identity_.device_id == 0;
     if (fresh) {
+        peers_.clear(); // keys are only valid for the original device identity
         if (identity_.serial.empty())
             identity_.serial = steamlink::hex(steamlink::sha256(rng_.bytes(32))).substr(0, 32);
         if (identity_.device_id == 0) {
@@ -79,44 +102,51 @@ void NativePairing::load_identity(FILE* log, std::uint64_t seed) {
         }
         save_identity(log);
     }
-    if (log) {
-        std::fprintf(log, "pairing identity key=%s host_saved=%d fresh=%d\n",
-            identity_.persistent_key.size() == 32 ? "ok" : "none",
-            !paired_host_.empty() ? 1 : 0, fresh ? 1 : 0);
-    }
+    if (log) std::fprintf(log, "pairing identity saved_hosts=%zu fresh=%d\n", peers_.size(), fresh ? 1 : 0);
 }
-// True when the given discovered host is the one this console paired with.
-// The hostname keeps working when DHCP hands the PC a different address, and
-// it is what stops a second Steam machine on the same LAN from being streamed
-// to with a key that was never issued for it (the physical 0.37 test did that
-// and the host answered unauthorized, which used to wipe the pairing).
+
+std::size_t NativePairing::find_peer(const std::string& address, const std::string& hostname) const {
+    if (address.empty()) return peers_.size();
+    auto name_match = peers_.size();
+    bool ambiguous = false;
+    for (std::size_t i = 0; i < peers_.size(); ++i) {
+        const auto& peer = peers_[i];
+        const bool same_name = same_hostname(hostname, peer.hostname);
+        if (address == peer.address && (same_name || hostname.empty() || peer.hostname.empty()))
+            return i;
+        if (same_name) {
+            if (name_match != peers_.size()) ambiguous = true;
+            name_match = i;
+        }
+    }
+    return ambiguous ? peers_.size() : name_match;
+}
+
 bool NativePairing::matches_host(const std::string& address, const std::string& hostname) const {
-    if (!paired_host_.empty() && address == paired_host_) return true;
-    if (paired_hostname_.empty() || hostname.empty()) return false;
-    if (paired_hostname_.size() != hostname.size()) return false;
-    for (std::size_t i = 0; i < hostname.size(); ++i) {
-        const auto a = static_cast<unsigned char>(hostname[i]);
-        const auto b = static_cast<unsigned char>(paired_hostname_[i]);
-        const auto lower = [](unsigned char c) {
-            return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c - 'A' + 'a') : c;
-        };
-        if (lower(a) != lower(b)) return false;
-    }
+    return find_peer(address, hostname) != peers_.size();
+}
+
+steamlink::Bytes NativePairing::persistent_key(const std::string& address, const std::string& hostname) const {
+    const auto peer = find_peer(address, hostname);
+    return peer == peers_.size() ? steamlink::Bytes{} : peers_[peer].key;
+}
+
+void NativePairing::update_persistent_key(const std::string& address, const std::string& hostname,
+                                          const steamlink::Bytes& key, FILE* log) {
+    const auto peer = find_peer(address, hostname);
+    if (peer == peers_.size() || key.size() != 32) return;
+    peers_[peer].key = key;
+    peers_[peer].address = address;
+    save_identity(log);
+}
+
+bool NativePairing::clear_authorization(const std::string& address, const std::string& hostname, FILE* log) {
+    const auto peer = find_peer(address, hostname);
+    if (peer == peers_.size()) return false;
+    peers_.erase(peers_.begin() + peer);
+    save_identity(log);
+    if (log) std::fprintf(log, "pairing authorization cleared for one PC; new PIN required\n");
     return true;
-}
-void NativePairing::update_persistent_key(const steamlink::Bytes& key, FILE* log) {
-    if (key.size() != 32) return;
-    identity_.persistent_key = key;
-    save_identity(log);
-    if (log) std::fprintf(log, "pairing persistent key rotated and saved\n");
-}
-void NativePairing::clear_authorization(FILE* log) {
-    identity_.persistent_key.clear();
-    paired_host_.clear();
-    paired_hostname_.clear();
-    paired_steamid_ = 0;
-    save_identity(log);
-    if (log) std::fprintf(log, "pairing authorization cleared; new PIN required\n");
 }
 bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::string& host,
                           std::uint16_t port, std::uint64_t seed, int reuse_socket) {
@@ -127,6 +157,7 @@ bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::strin
         return false;
     }
     host_ = host;
+    hostname_ = state.hostname;
     port_ = port ? port : steamlink::discovery_port;
     rng_ = steamlink::Rng(seed);
     pin_ = steamlink::make_pin(rng_);
@@ -272,12 +303,9 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
                     finish(state, steamlink::PairStatus::failed, "Key exchange failed");
                     return;
                 }
-                paired_host_ = host_;
-                paired_hostname_ = state.hostname;
-                paired_steamid_ = response.steamid;
-                identity_.persistent_key = persistent;
-                // Persist only after host metadata is assigned. Older builds
-                // saved the key first and produced key=ok/host=none files.
+                const auto peer = find_peer(host_, hostname_);
+                if (peer == peers_.size()) peers_.push_back({host_, hostname_, std::move(persistent)});
+                else peers_[peer] = {host_, hostname_, std::move(persistent)};
                 save_identity(log);
                 // The host expects the type-14 authorization confirmation;
                 // without it the pairing job logs "timed out waiting for
@@ -354,17 +382,25 @@ void NativePairing::finish(steamlink::UiState& state, steamlink::PairStatus stat
     if (log_) std::fprintf(log_, "pairing finished status=%d detail=%s\n", int(status), status == steamlink::PairStatus::success ? "paired" : detail.c_str());
 }
 void NativePairing::save_identity(FILE* log) {
-    if (FILE* file = std::fopen(identity_path, "w")) {
+    if (FILE* file = std::fopen(identity_temp_path, "w")) {
         std::fprintf(file, "protocol=3\nserial=%s\ndevice_id=%s\n",
             identity_.serial.c_str(), steamlink::hex(device_id_bytes(identity_.device_id)).c_str());
-        if (identity_.persistent_key.size() == 32)
-            std::fprintf(file, "persistent_key=%s\n", steamlink::hex(identity_.persistent_key).c_str());
-        if (!paired_host_.empty())
-            std::fprintf(file, "host=%s\nhostname=%s\npaired_at=%ld\nsteamid=%llu\n", paired_host_.c_str(),
-                paired_hostname_.c_str(),
-                static_cast<long>(std::time(nullptr)), static_cast<unsigned long long>(paired_steamid_));
-        std::fclose(file);
-    } else if (log) {
-        std::fprintf(log, "pairing identity could not be persisted\n");
+        if (!peers_.empty()) {
+            const auto& first = peers_.front();
+            // Keep the first record readable by old versions.
+            std::fprintf(file, "persistent_key=%s\nhost=%s\nhostname=%s\nsteamid=0\n",
+                steamlink::hex(first.key).c_str(), first.address.c_str(), first.hostname.c_str());
+            for (std::size_t i = 1; i < peers_.size(); ++i) {
+                const auto& peer = peers_[i];
+                const steamlink::Bytes name(peer.hostname.begin(), peer.hostname.end());
+                std::fprintf(file, "peer=%s|%s|%s\n", peer.address.c_str(),
+                    steamlink::hex(name).c_str(), steamlink::hex(peer.key).c_str());
+            }
+        }
+        const bool written = std::ferror(file) == 0;
+        const bool closed = std::fclose(file) == 0;
+        if (written && closed && std::rename(identity_temp_path, identity_path) == 0) return;
+        std::remove(identity_temp_path);
     }
+    if (log) std::fprintf(log, "pairing identity could not be persisted\n");
 }

@@ -172,6 +172,7 @@ bool NativeStreaming::start(FILE* log, steamlink::UiState& state, const std::str
     log_ = log;
     stop();
     if (persistent_key.size() != 32) {
+        if (reuse_socket >= 0) sceNetSocketClose(reuse_socket);
         finish(state, "PC is not paired");
         return false;
     }
@@ -631,7 +632,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                 const auto fragment = std::uint16_t(media_buffer[5]) |
                     (std::uint16_t(media_buffer[6]) << 8);
                 queue_raw_video_fragment(static_cast<std::uint8_t>(media_wire_type), fragment,
-                    sequence, media_buffer + 13, covered - 13, log);
+                    sequence, media_buffer + 13, covered - 13, log, now);
                 media_data_sequence_ = sequence;
             }
             ++media_replies_;
@@ -941,6 +942,14 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
                 std::fprintf(log, "%02x", media_buffer[b]);
             std::fprintf(log, "\n");
         }
+    }
+    // A lost video fragment can block reassembly even while audio, input and
+    // keepalives prove that the session is still alive.
+    constexpr std::uint64_t video_fragment_timeout_us = 150000;
+    if (video_message_active_ && !video_stop_us_ &&
+        now - video_fragment_progress_us_ >= video_fragment_timeout_us) {
+        recover_video_fragments(log, "fragment timeout");
+        drain_raw_video_fragments(log, now);
     }
     const auto queue_drops = __atomic_load_n(&media_queue_drops_, __ATOMIC_RELAXED);
     if (log && queue_drops != media_queue_drops_reported_) {
@@ -1795,8 +1804,7 @@ void NativeStreaming::video_thread_loop() {
     for (;;) {
         if (__atomic_load_n(&video_thread_stop_, __ATOMIC_ACQUIRE)) break;
         const auto write = __atomic_load_n(&video_au_write_, __ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&video_resync_request_, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&video_resync_request_, false, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&video_resync_request_, false, __ATOMIC_ACQ_REL)) {
             if (!resyncing && log_)
                 std::fprintf(log_, "video resync: discarding to newest keyframe\n");
             resyncing = true;
@@ -1891,15 +1899,15 @@ void NativeStreaming::video_thread_loop() {
                 "video decode leave result=0x%08x valid=%u accepted=%u fb=%p format=%u\n",
                 unsigned(result), unsigned(output.isValid), unsigned(buffer.isAccepted),
                 output.frameBuffer, unsigned(output.frameFormat));
-            if (result != 0) {
+            if (result != 0 || (output.isValid && output.isErrorFrame)) {
                 ++video_decode_errors_;
                 // References are unreliable after a failed decode: wait for
                 // the next keyframe and ask the host for one.
                 resyncing = true;
                 __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
                 if (log_ && video_decode_errors_ <= 8)
-                    std::fprintf(log_, "video decode error=0x%08x au=%zu key=%u\n",
-                        unsigned(result), au_size, keyframe ? 1 : 0);
+                    std::fprintf(log_, "video decode error=0x%08x error_frame=%u au=%zu key=%u\n",
+                        unsigned(result), unsigned(output.isErrorFrame), au_size, keyframe ? 1 : 0);
             } else if (output.isValid && !output.isErrorFrame) {
                 ++video_au_decoded_;
                 ++video_decode_ready_;
@@ -2574,7 +2582,7 @@ void NativeStreaming::stop_video_decoder() {
 }
 
 void NativeStreaming::queue_raw_video_fragment(std::uint8_t type, std::uint16_t fragment,
-    std::uint16_t sequence, const std::uint8_t* data, std::size_t size, FILE* log) {
+    std::uint16_t sequence, const std::uint8_t* data, std::size_t size, FILE* log, std::uint64_t now) {
     for (const auto& queued : video_pending_fragments_)
         if (queued.sequence == sequence) return;
     VideoFragment packet;
@@ -2584,37 +2592,41 @@ void NativeStreaming::queue_raw_video_fragment(std::uint8_t type, std::uint16_t 
     packet.payload.assign(data, data + size);
     video_pending_fragments_.push_back(std::move(packet));
 
-    if (video_message_active_ && video_pending_fragments_.size() > 2048) {
-        ++video_packet_gaps_;
-        if (log && (video_packet_gaps_ <= 5 || video_packet_gaps_ % 100 == 0))
-            std::fprintf(log,
-                "video reorder window exhausted count=%llu pending=%zu expected=%u\n",
-                static_cast<unsigned long long>(video_packet_gaps_),
-                video_pending_fragments_.size(), unsigned(video_message_next_sequence_));
-        video_message_active_ = false;
-        raw_video_message_.clear();
-        // Fragment loss breaks the reference chain exactly like a dropped
-        // access unit: the decoder thread will jump to the next keyframe and
-        // the host is asked for one.
-        __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
-        __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
-        // Recover at the newest queued message boundary. Retaining the oldest
-        // boundary makes catch-up quadratic and leaves live video seconds behind.
-        std::size_t boundary = video_pending_fragments_.size();
-        for (std::size_t i = video_pending_fragments_.size(); i > 0; --i)
-            if (video_pending_fragments_[i - 1].type == 3 ||
-                video_pending_fragments_[i - 1].type == 5) {
-                boundary = i - 1;
-                break;
-            }
-        if (boundary)
-            video_pending_fragments_.erase(video_pending_fragments_.begin(),
-                video_pending_fragments_.begin() + boundary);
-    }
-    drain_raw_video_fragments(log);
+    if (video_pending_fragments_.size() > 2048)
+        recover_video_fragments(log, "reorder window exhausted");
+    drain_raw_video_fragments(log, now);
 }
 
-void NativeStreaming::drain_raw_video_fragments(FILE* log) {
+void NativeStreaming::recover_video_fragments(FILE* log, const char* reason) {
+    ++video_packet_gaps_;
+    if (log && (video_packet_gaps_ <= 5 || video_packet_gaps_ % 100 == 0))
+        std::fprintf(log,
+            "video reassembly recovery (%s) count=%llu pending=%zu expected=%u\n",
+            reason,
+            static_cast<unsigned long long>(video_packet_gaps_),
+            video_pending_fragments_.size(), unsigned(video_message_next_sequence_));
+    video_message_active_ = false;
+    raw_video_message_.clear();
+    // Fragment loss breaks the reference chain exactly like a dropped
+    // access unit: the decoder thread will jump to the next keyframe and
+    // the host is asked for one.
+    __atomic_store_n(&video_resync_request_, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&video_host_notify_, true, __ATOMIC_RELEASE);
+    // Recover at the newest queued message boundary. Retaining the oldest
+    // boundary makes catch-up quadratic and leaves live video seconds behind.
+    std::size_t boundary = video_pending_fragments_.size();
+    for (std::size_t i = video_pending_fragments_.size(); i > 0; --i)
+        if (video_pending_fragments_[i - 1].type == 3 ||
+            video_pending_fragments_[i - 1].type == 5) {
+            boundary = i - 1;
+            break;
+        }
+    if (boundary)
+        video_pending_fragments_.erase(video_pending_fragments_.begin(),
+            video_pending_fragments_.begin() + boundary);
+}
+
+void NativeStreaming::drain_raw_video_fragments(FILE* log, std::uint64_t now) {
     for (;;) {
         std::size_t selected = video_pending_fragments_.size();
         if (video_message_active_) {
@@ -2633,6 +2645,7 @@ void NativeStreaming::drain_raw_video_fragments(FILE* log) {
         }
         if (selected == video_pending_fragments_.size()) return;
 
+        video_fragment_progress_us_ = now;
         VideoFragment packet = std::move(video_pending_fragments_[selected]);
         video_pending_fragments_.erase(video_pending_fragments_.begin() + selected);
         if (!video_message_active_) {

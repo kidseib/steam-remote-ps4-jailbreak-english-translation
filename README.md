@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-Current version is **1.0.38**.
+Current version is **1.0.39**.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Current version is **1.0.38**.
 
 ## Installation
 
-1. Download `SteamLinkPs4_1.0.38.pkg` from the Releases page.
+1. Download `SteamLinkPs4_1.0.39.pkg` from the Releases page.
 2. Install the package using the GoldHEN PKG installer.
 3. Open **Steam Link PS4** from the console menu.
 
@@ -30,8 +30,10 @@ the network is running Steam, press **Square** to cycle through the PCs and
 2. On your PC, open **Steam > Settings > Remote Play** and select **Pair Steam Link**.
 3. In Steam, enter the **four-digit PIN** displayed on the PS4.
 
-Pairing is required once per PC. After pairing, streaming starts automatically.
-If the PC's network address changes, the client can still find it by name.
+Pair each PC once. The PS4 saves each pairing separately, and streaming starts
+automatically after pairing. Open **Computers** or use **Square** on the home
+screen to switch among PCs currently on the network. One PC streams at a time.
+If a saved PC's network address changes, the client can still find it by name.
 
 ## Controls
 
@@ -122,7 +124,7 @@ npm run verify:ps4
 
 `npm run verify:ps4` validates package signatures and layout, compares the
 extracted modules and assets byte for byte, and checks the icon. Output is
-written to `ps4/build/v1.0.38/video/`.
+written to `ps4/build/v1.0.39/video/`.
 
 On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
@@ -130,7 +132,7 @@ On Linux or WSL, use `make -C ps4 pkg` and `make -C ps4 verify`.
 
 The internal PKG uses the PS4 content ID
 `IV0000-STLQ00001_00-STEAMLINKPROBE00`, which allows updates over an existing
-installation. The release file `SteamLinkPs4_1.0.38.pkg` is a byte-for-byte copy
+installation. The release file `SteamLinkPs4_1.0.39.pkg` is a byte-for-byte copy
 of the validated PKG.
 
 ## Repository layout

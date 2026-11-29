@@ -129,8 +129,9 @@ private:
     void send_remote_hid_messages(FILE* log, std::uint64_t now);
     void queue_raw_video_fragment(std::uint8_t type, std::uint16_t fragment,
                                   std::uint16_t sequence, const std::uint8_t* data,
-                                  std::size_t size, FILE* log);
-    void drain_raw_video_fragments(FILE* log);
+                                  std::size_t size, FILE* log, std::uint64_t now);
+    void drain_raw_video_fragments(FILE* log, std::uint64_t now);
+    void recover_video_fragments(FILE* log, const char* reason);
     void finish_raw_video_message(FILE* log);
     // ---- Audio reassembly and output (Raw PCM) ----
     void queue_audio_fragment(std::uint8_t type, std::uint16_t fragment,
@@ -420,6 +421,7 @@ private:
     std::uint16_t video_message_next_sequence_ = 0;    std::uint16_t video_message_last_sequence_ = 0;
     std::uint16_t video_message_fragments_ = 0;
     bool video_message_active_ = false;
+    std::uint64_t video_fragment_progress_us_ = 0;
     bool video_frame_pending_ = false;
     std::uint64_t video_frames_received_ = 0;
     std::uint64_t video_frame_serial_ = 0;

@@ -185,12 +185,10 @@ void NativeDiscovery::publish(steamlink::UiState& state) {
     state.host_count=host_count_;
     state.host_slot=host_count_>1 ? std::to_string(selected_+1)+"/"+std::to_string(host_count_) : std::string();
     host_client_id_=host.client_id;
-    // The computers page lists every responder; `paired` marks the host this
-    // console is paired with so the list never shows the selected PC twice.
+    // The pairing store labels each discovered PC in the UI loop.
     state.hosts.clear();
     for(unsigned i=0;i<host_count_;++i)
-        state.hosts.push_back({hosts_[i].hostname,hosts_[i].address,hosts_[i].streaming,
-            matches_preferred(hosts_[i].address,hosts_[i].hostname)});
+        state.hosts.push_back({hosts_[i].hostname,hosts_[i].address,hosts_[i].streaming,false});
 }
 
 void NativeDiscovery::select_next(steamlink::UiState& state) {

@@ -445,7 +445,7 @@ Bytes encode_streaming_request(const StreamingRequest& request) {
         bytes_field(body, 18, reserved);
     }
     field(body, 19, 0);                 // gameid
-    field(body, 20, 0);                 // stream_interface
+    field(body, 20, request.stream_desktop ? 3 : 0); // Desktop or default Steam interface
     field(body, 21, 60); field(body, 22, 1);
     field(body, 23, 1);                 // display_hdr
     return body;

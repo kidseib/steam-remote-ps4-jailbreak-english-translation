@@ -222,13 +222,15 @@ int main() {
     auto desktop = streaming;
     desktop.stream_desktop = true;
     const auto desktop_body = steamlink::encode_streaming_request(desktop);
-    const auto mode_byte = std::mismatch(streaming_body.begin(), streaming_body.end(),
-        desktop_body.begin(), desktop_body.end());
-    check(mode_byte.first != streaming_body.end() && mode_byte.second != desktop_body.end() &&
-        mode_byte.first != streaming_body.begin() && mode_byte.first[-1] == 0x30 &&
-        *mode_byte.first == 0 && *mode_byte.second == 1 &&
-        std::equal(mode_byte.first + 1, streaming_body.end(), mode_byte.second + 1, desktop_body.end()),
-        "desktop startup changes only the stream_desktop flag");
+    const steamlink::Bytes desktop_flag{0x30, 0x01};
+    const steamlink::Bytes desktop_interface{0xa0, 0x01, 0x03};
+    const steamlink::Bytes default_interface{0xa0, 0x01, 0x00};
+    check(std::search(desktop_body.begin(), desktop_body.end(), desktop_flag.begin(), desktop_flag.end()) !=
+        desktop_body.end(), "desktop startup sets the stream_desktop flag");
+    check(std::search(desktop_body.begin(), desktop_body.end(), desktop_interface.begin(), desktop_interface.end()) !=
+        desktop_body.end(), "desktop startup specifies the Desktop interface");
+    check(std::search(streaming_body.begin(), streaming_body.end(), default_interface.begin(), default_interface.end()) !=
+        streaming_body.end(), "Big Picture startup keeps the default Steam interface");
     // The request reserves gamepad slots only for the diagnostic legacy path
     // (gamepad_count=1 + ReservedGamepad{controller_type=2}); the default
     // Remote HID path must not reserve anything.
