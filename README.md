@@ -5,7 +5,7 @@ C++17 using OpenOrbis. It installs as a `.pkg`, pairs with your PC using a PIN,
 and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 **48 kHz stereo PCM audio**, and **DualShock 4** support over Remote HID.
 
-[Latest stable release](https://github.com/kidseib/steam-remote-ps4-jailbreak-english-translation/releases/latest) · [1.0.43 preview](https://github.com/kidseib/steam-remote-ps4-jailbreak-english-translation/releases/tag/v1.0.43-en)
+[Latest release](https://github.com/kidseib/steam-remote-ps4-jailbreak-english-translation/releases/latest)
 
 ## AI assistance and upstream credit
 
