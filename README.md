@@ -7,6 +7,21 @@ and streams at **1920x1080 at 60 fps** with **hardware video decoding**,
 
 Current version is **1.0.40**.
 
+## AI assistance and upstream credit
+
+This fork is based on the PS4 homebrew client by raulllima and its contributors.
+OpenAI Codex assisted with translating the Portuguese interface, console
+messages, diagnostics, and documentation into English. Codex also helped
+implement and test later fork changes, including saved pairings for multiple PCs,
+video recovery, desktop startup, and DualShock 4 touchpad and cursor options.
+The upstream project and its contributors retain credit for the original client.
+[Upstream repository](https://github.com/raulllima/steam-remote-ps4-jailbreak)
+
+The fork maintainer reported that the English interface worked on a physical
+PS4. The v1.0.40 package passed automated host tests and PS4 package verification.
+The new touchpad, small cursor, and desktop startup behavior still need a live
+PS4 test.
+
 ## Requirements
 
 - PS4 (Slim, original, or Pro) with **GoldHEN** enabled.
