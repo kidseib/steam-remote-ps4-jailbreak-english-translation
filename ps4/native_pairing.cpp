@@ -80,11 +80,9 @@ void NativePairing::load_identity(FILE* log, std::uint64_t seed) {
         save_identity(log);
     }
     if (log) {
-        std::fprintf(log, "pairing identity serial=%s device_id=%s key=%s host=%s hostname=%s fresh=%d\n",
-            identity_.serial.c_str(), steamlink::hex(device_id_bytes(identity_.device_id)).c_str(),
+        std::fprintf(log, "pairing identity key=%s host_saved=%d fresh=%d\n",
             identity_.persistent_key.size() == 32 ? "ok" : "none",
-            paired_host_.empty() ? "none" : paired_host_.c_str(),
-            paired_hostname_.empty() ? "none" : paired_hostname_.c_str(), fresh ? 1 : 0);
+            !paired_host_.empty() ? 1 : 0, fresh ? 1 : 0);
     }
 }
 // True when the given discovered host is the one this console paired with.
@@ -172,10 +170,7 @@ bool NativePairing::start(FILE* log, steamlink::UiState& state, const std::strin
     state.pin = pin_;
     state.pair_status = steamlink::PairStatus::waiting;
     state.pair_detail.clear();
-    if (log) std::fprintf(log, "pairing started host=%s port=%u pin=%s serial=%s device_id=%s public=%s\n",
-        host_.c_str(), unsigned(port_), pin_.c_str(), identity_.serial.c_str(),
-        steamlink::hex(device_id_bytes(identity_.device_id)).c_str(),
-        steamlink::hex(client_public_).c_str());
+    if (log) std::fprintf(log, "pairing started port=%u\n", unsigned(port_));
     if (!send_request(log, state)) return false;
     ++sends_;
     last_send_ = now;
@@ -212,7 +207,7 @@ bool NativePairing::send_request(FILE* log, steamlink::UiState& state) {
     target.sin_family = ORBIS_NET_AF_INET;
     target.sin_port = sceNetHtons(port_);
     if (sceNetInetPton(ORBIS_NET_AF_INET, host_.c_str(), &target.sin_addr.s_addr) != 1) {
-        if (log) std::fprintf(log, "pairing host address invalid: %s\n", host_.c_str());
+        if (log) std::fprintf(log, "pairing host address invalid\n");
         finish(state, steamlink::PairStatus::failed, "Invalid PC address");
         return false;
     }
@@ -246,9 +241,8 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
                 if (log) std::fprintf(log, "pairing response decode failed: %s\n", error.c_str());
                 continue;
             }
-            if (log) std::fprintf(log, "pairing result=%u (%s) steamid=%llu auth_key=%zuB device_token=%zuB\n",
+            if (log) std::fprintf(log, "pairing result=%u (%s) auth_key=%zuB device_token=%zuB\n",
                 response.result, steamlink::authorization_result_name(response.result).c_str(),
-                static_cast<unsigned long long>(response.steamid),
                 response.auth_key.size(), response.device_token.size());
             if (response.result == 0) {
                 // Host confirmation: auth_key masked with SHA256(pin) is the
@@ -322,8 +316,8 @@ void NativePairing::tick(FILE* log, steamlink::UiState& state) {
         if (packet.header.message_type == 7) {
             steamlink::ProofRequest proof;
             if (steamlink::decode_proof_request(packet.body, proof, error) && log)
-                std::fprintf(log, "pairing proof request challenge=%s request_id=%u update_secret=%d\n",
-                    steamlink::hex(proof.challenge).c_str(), proof.request_id, proof.update_secret ? 1 : 0);
+                std::fprintf(log, "pairing proof request challenge=%zuB request_id=%u update_secret=%d\n",
+                    proof.challenge.size(), proof.request_id, proof.update_secret ? 1 : 0);
             continue;
         }
     }
@@ -357,7 +351,7 @@ void NativePairing::finish(steamlink::UiState& state, steamlink::PairStatus stat
     stop();
     state.pair_status = status;
     state.pair_detail = detail;
-    if (log_) std::fprintf(log_, "pairing finished status=%d detail=%s\n", int(status), detail.c_str());
+    if (log_) std::fprintf(log_, "pairing finished status=%d detail=%s\n", int(status), status == steamlink::PairStatus::success ? "paired" : detail.c_str());
 }
 void NativePairing::save_identity(FILE* log) {
     if (FILE* file = std::fopen(identity_path, "w")) {

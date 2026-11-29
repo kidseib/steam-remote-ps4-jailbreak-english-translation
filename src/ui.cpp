@@ -334,7 +334,7 @@ void page_header(std::uint32_t* p,const UiAssets& a,const std::string& title,con
     if(!subtitle.empty()) text_caption(p,a,subtitle,118,124,theme::text_dim);
 }
 void footer_hint(std::uint32_t* p,const UiAssets& a,const std::string& text) {
-    text_caption(p,a,text,64,676,theme::text_faint);
+    text_scaled(p,a,text,64,668,theme::text_dim,0.75f,88);
 }
 void notice_strip(std::uint32_t* p,const UiAssets& a,const std::string& text,std::uint32_t color) {
     row_panel(p,64,500,1152,58,false);
@@ -354,7 +354,7 @@ std::string pair_status_text(const UiState& s) {
     case PairStatus::in_progress: return "Enter the PIN in Steam on your PC.";
     case PairStatus::success: return "Pairing successful!";
     case PairStatus::failed: return "Pairing failed: " + s.pair_detail;
-    case PairStatus::timeout: return "Timed out. Check the PIN and try again.";
+    case PairStatus::timeout: return "No response from Steam. Press X to retry.";
     }
     return {};
 }
@@ -666,7 +666,7 @@ void render_home(std::uint32_t* p,const UiAssets& a,const UiState& s) {
             text_center_body(p,a,"?",cx-7,cy-14,theme::text);
         }
     }
-    footer_hint(p,a,"X: Select  |  D-pad: Navigate  |  Square: Switch PC  |  Triangle: Scan  |  Options: Settings");
+    footer_hint(p,a,"X: Select | D-pad: Navigate | Square: PC | Triangle: Scan | Options: Settings");
 }
 
 void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
@@ -721,7 +721,7 @@ void render_computers(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         return;
     }
     text_center_body(p,a,"No computers found",640,300,theme::text);
-    text_center_caption(p,a,"Make sure Steam is running on your PC and Remote Play is enabled.",640,344,theme::text_dim);
+    text_center_caption(p,a,"Open Steam, enable Remote Play, and connect both devices to the same network.",640,344,theme::text_dim);
     const bool selected=s.focus==0;
     row_panel(p,64,430,1152,64,selected);
     text_body(p,a,"Rescan",88,442,theme::text);
@@ -747,7 +747,11 @@ void render_pairing(std::uint32_t* p,const UiAssets& a,const UiState& s) {
 }
 
 void render_settings(std::uint32_t* p,const UiAssets& a,const UiState& s) {
-    page_header(p,a,"Settings","Steam Link PS4 settings");
+#ifdef STEAMLINK_BUILD_VERSION
+    page_header(p,a,"Settings","Version " STEAMLINK_BUILD_VERSION " (English)");
+#else
+    page_header(p,a,"Settings","English build");
+#endif
     struct CardInfo { const char* label; std::string value; int icon; };
     const CardInfo cards[3]={
         {"Computer",s.host_found?s.hostname:"No PC",0},
@@ -839,7 +843,7 @@ void render_advanced(std::uint32_t* p,const UiAssets& a,const UiState& s) {
         const int y=160+int(i-first)*50;
         const bool selected=s.focus==i;
         row_panel(p,64,y,1152,46,selected);
-        text_body(p,a,rows[i][0],88,y+7,theme::text,48);
+        text_body(p,a,rows[i][0],88,y+2,theme::text,48);
         text_caption(p,a,rows[i][1],1216-width_caption(rows[i][1])-28,y+15,theme::text_dim);
     }
     footer_hint(p,a,"D-pad: Navigate  |  Circle: Back");

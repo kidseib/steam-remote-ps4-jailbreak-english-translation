@@ -462,7 +462,7 @@ void NativeStreaming::tick(FILE* log, steamlink::UiState& state) {
     }
     if (now > deadline_) {
         if (log) std::fprintf(log, "streaming timed out sends=%u\n", sends_);
-        finish(state, "No response from the PC");
+        finish(state, "No response from the PC. Check that Steam is open and Remote Play is enabled.");
     }
 }
 void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
@@ -960,7 +960,7 @@ void NativeStreaming::media_tick(FILE* log, steamlink::UiState& state) {
     }
     if (media_first_rx_us_ && now - media_last_rx_us_ >= 10000000ull) {
         remote_ended_ = true;
-        remote_end_detail_ = "Connection to the PC lost";
+        remote_end_detail_ = "Connection to the PC lost. Check your network and press X to reconnect.";
         if (log) std::fprintf(log, "media silent for 10s; ending session\n");
         stop();
         return;

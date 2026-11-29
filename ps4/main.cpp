@@ -131,7 +131,7 @@ int main() {
                 sceKernelGetProcessTime(),pairing.take_socket())) {
             notify("SteamLink: Could not start the streaming session.");
             state.page=steamlink::UiPage::home;
-            state.notice="Could not start streaming.";
+            state.notice=state.stream_detail.empty()?"Could not start streaming. Press X to retry.":state.stream_detail;
             state.notice_bad=true;
         }
     };
@@ -294,8 +294,8 @@ int main() {
             if(pairing.matches_host(state.address,state.hostname)) {
                 pairing.clear_authorization(log);
                 state.paired=false;
-                notify("SteamLink: Authorization expired. Pair with the PC again.");
-                leave_session("Authorization expired. Pair with the PC again.",true);
+                notify("SteamLink: Authorization expired. Press X to pair again.");
+                leave_session("Authorization expired. Press X to pair again.",true);
             } else {
                 // The rejection came from a host this console never paired
                 // with: keep the stored key and let the user pair explicitly.
@@ -344,7 +344,7 @@ int main() {
                 if(log) std::fprintf(log,"UI first frame presented; entering the streaming page\n");
             }
         } else if(state.page==steamlink::UiPage::connecting || state.page==steamlink::UiPage::streaming) {
-            leave_session(state.stream_detail.empty()?"Streaming did not start.":state.stream_detail,true);
+            leave_session(state.stream_detail.empty()?"Streaming did not start. Check Steam and press X to retry.":state.stream_detail,true);
             if(log) std::fprintf(log,"UI session ended before video started\n");
         }
         if(state.session_ready!=last_session_ready) {
